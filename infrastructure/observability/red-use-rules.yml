@@ -1,0 +1,44 @@
+# Part 30.3 — RED (requests: Rate, Errors, Duration) and USE (resources: Utilization, Saturation, Errors),
+# precomputed per service so dashboards and on-call queries are cheap and identical everywhere.
+groups:
+  - name: red-http
+    rules:
+      - record: service:http_requests:rate5m
+        expr: sum by (service) (rate(http_server_request_duration_seconds_count[5m]))
+      - record: service:http_errors:ratio_rate5m
+        expr: |-
+          (sum by (service) (rate(http_server_request_duration_seconds_count{status_class="5xx"}[5m])) or sum by (service) (rate(http_server_request_duration_seconds_count[5m])) * 0)
+            / sum by (service) (rate(http_server_request_duration_seconds_count[5m]))
+      - record: service:http_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (service, le) (rate(http_server_request_duration_seconds_bucket[5m])))
+  - name: red-messaging
+    rules:
+      - record: destination:messages:rate5m
+        expr: sum by (service, destination) (rate(messaging_process_messages_total[5m]))
+      - record: destination:message_errors:ratio_rate5m
+        expr: |-
+          (sum by (service, destination) (rate(messaging_process_messages_total{outcome!="ok"}[5m])) or sum by (service, destination) (rate(messaging_process_messages_total[5m])) * 0)
+            / sum by (service, destination) (rate(messaging_process_messages_total[5m]))
+      - record: destination:message_duration_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (service, destination, le) (rate(messaging_process_duration_seconds_bucket[5m])))
+  - name: use-process
+    rules:
+      # Utilization: a Node.js process runs JavaScript on ONE core — 1.0 here means that core is full (Part 25, 29.7)
+      - record: instance:process_cpu:utilization5m
+        expr: rate(process_cpu_seconds_total{job="shopflow"}[5m])
+      # Saturation: work that waits — the event loop, database connections, the outbox, the broker
+      - record: instance:eventloop_lag_p99:seconds
+        expr: nodejs_eventloop_lag_p99_seconds{job="shopflow"}
+      - record: service:db_pool_waiting:max
+        expr: max by (service) (db_client_connections{state="waiting"})
+      - record: outbox:oldest_pending_age:max_seconds
+        expr: max by (outbox) (outbox_oldest_pending_age_seconds)
+      - record: queue:messages_ready:sum
+        expr: sum by (queue) (rabbitmq_detailed_queue_messages_ready)
+      # Errors (of the resource): restarts and rolled-back transactions
+      - record: instance:process_restarts:increase1h
+        expr: changes(process_start_time_seconds{job="shopflow"}[1h])
+      - record: service:db_rollbacks:ratio_rate5m
+        expr: |-
+          sum by (service) (rate(db_transaction_duration_seconds_count{outcome="rollback"}[5m]))
+            / sum by (service) (rate(db_transaction_duration_seconds_count[5m]))

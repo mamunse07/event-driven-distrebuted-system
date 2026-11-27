@@ -1,0 +1,317 @@
+# Part 35.1–35.3 — ShopFlow CI: on every pull request and every push to main.
+#
+#   changes ─┬─ checks ─────────────┐
+#            ├─ test (affected) ─────┼─ images (matrix: affected services) ── release (main only)
+#            └─ terraform (if changed)┘      build → scan → [main] push → sign → build record
+#
+# Pull requests build and scan but push nothing. On main: images go to ECR (OIDC, no stored AWS keys), are
+# signed (keyless cosign), and the release job writes release.json — every service's image BY DIGEST — to a
+# GitHub release, then starts the deploy workflow (deploy.yml) for it.
+# Third-party actions are pinned to a commit SHA (a tag can be moved; supply-chain attacks move tags).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # never cancel a main run halfway through a push
+
+env:
+  NODE_VERSION: "24"
+  REGISTRY: ${{ vars.ECR_REGISTRY }}          # e.g. 000000000000.dkr.ecr.eu-central-1.amazonaws.com (Part 34: shared account)
+  AWS_REGION: eu-central-1
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      services: ${{ steps.affected.outputs.services }}
+      workspaces: ${{ steps.affected.outputs.workspaces }}
+      all: ${{ steps.affected.outputs.all }}
+      terraform: ${{ steps.affected.outputs.terraform }}
+      build_nothing: ${{ steps.affected.outputs.buildNothing }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0                       # merge-base needs history
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Affected workspaces (tools/affected.js)
+        id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # untrusted values only through env vars, never interpolated into the script (script injection)
+          if [ "$EVENT" = "pull_request" ]; then
+            node tools/affected.js --base "origin/$BASE_REF" --head HEAD --github-output
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            node tools/affected.js --base "$BEFORE" --head HEAD --github-output
+          else
+            node tools/affected.js --all --github-output      # first push, force push: build everything
+          fi
+
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0                       # Part 36: api-diff compares with the base commit's documents
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install pinned tools (promtool, kustomize, actionlint)
+        run: tools/ci/install-tools.sh "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Pipeline and repository tools
+        run: |
+          actionlint
+          npm run -s test:tools
+      - name: Security lint + secret scan (Part 24)
+        run: npm run -s check:security
+      - name: Migration lint (Part 28)
+        run: npm run -s check:migrations
+      - name: Architecture rules + message contracts (Parts 5, 14)
+        run: |
+          npm run -s check:architecture
+          npm run -s contracts:check
+      - name: SLO rules (Part 30)
+        run: npm run -s check:slo
+      - name: Feature flags (Part 35.6)
+        run: npm run -s check:flags
+      - name: Recovery objectives and runbooks (Part 37) — fails when a tier's last drill is too old
+        run: |
+          npm run -s check:dr
+          npm run -s check:runbooks
+      - name: Architecture decision records (Part 41)
+        run: npm run -s check:adrs
+      - name: Project reference, source tree, glossary and version matrix are fresh (Appendices A, B, D, E)
+        run: npm run -s check:reference
+      - name: PostgreSQL connection budget at HPA max + surge (Part 38.10)
+        run: npm run -s check:connections
+      - name: HTTP API contracts — breaking changes, version, deprecations (Part 36)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            node tools/api-diff.js --base "$(git merge-base "origin/$BASE_REF" HEAD)"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            node tools/api-diff.js --base "$BEFORE"
+          else
+            node tools/api-diff.js lint docs/api/*.openapi.yaml
+          fi
+      - name: Kubernetes manifests render (Part 32)
+        run: |
+          for env in staging production; do kustomize build "infrastructure/k8s/overlays/$env" > /dev/null; done
+      - name: Dependency audit (known vulnerabilities in npm packages)
+        run: npm audit --omit=dev --audit-level=high
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.build_nothing != 'true' || needs.changes.outputs.all == 'true'
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres }                    # CI-only throwaway database
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      rabbitmq:
+        image: rabbitmq:3.13-management
+        env: { RABBITMQ_DEFAULT_USER: shopflow, RABBITMQ_DEFAULT_PASS: ci_only_pw, RABBITMQ_DEFAULT_VHOST: shopflow }
+        ports: ["5672:5672"]
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+    env:
+      ADMIN_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379
+      KAFKA_BROKERS: localhost:9092,localhost:9093,localhost:9094
+      AMQP_URL: amqp://shopflow:ci_only_pw@localhost:5672/shopflow
+      MONGO_URL: mongodb://localhost:27017
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/kafka-test-cluster/go.mod
+          cache-dependency-path: tools/kafka-test-cluster/go.mod
+      - name: Kafka-protocol test cluster (3 brokers, Part 11)
+        working-directory: tools/kafka-test-cluster
+        env:
+          GOFLAGS: -mod=mod      # go.sum is not committed yet (Part 35 erratum): fetch + verify against sum.golang.org
+        run: |
+          go build -o "$RUNNER_TEMP/kafka-test-cluster" .
+          "$RUNNER_TEMP/kafka-test-cluster" > "$RUNNER_TEMP/kafka.log" 2>&1 &
+          until grep -q listening "$RUNNER_TEMP/kafka.log"; do sleep 0.5; done
+      - run: npm ci --no-audit --no-fund
+      - name: Tests of the affected workspaces (all of them on main)
+        env:
+          WORKSPACES: ${{ needs.changes.outputs.workspaces }}
+          ALL: ${{ needs.changes.outputs.all }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = "push" ] || [ "$ALL" = "true" ]; then
+            npm test
+          else
+            args=$(jq -r 'map("--workspace=" + .) | join(" ")' <<< "$WORKSPACES")
+            # shellcheck disable=SC2086  # one argument per workspace, on purpose
+            npm test --if-present $args
+          fi
+
+  terraform:
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true' || needs.changes.outputs.all == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.2
+          tofu_wrapper: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install checkov==3.3.30
+      - name: fmt · validate · test (mock providers) · scan — no AWS credentials (Part 34)
+        run: infrastructure/terraform/check.sh
+
+  images:
+    needs: [changes, checks, test]
+    if: needs.changes.outputs.build_nothing != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write                          # OIDC: AWS role for ECR, and keyless signing
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        run: |
+          version=$(node -p "require('./services/$SERVICE/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$version-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: env.PUSH == 'true'
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_CI_ROLE_ARN }}   # trusts only this repository's main branch (OIDC sub claim)
+          aws-region: ${{ env.AWS_REGION }}
+      - if: env.PUSH == 'true'
+        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
+      - name: Build (and on main push) the image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          build-args: |
+            SERVICE=${{ matrix.service }}
+            VERSION=${{ steps.meta.outputs.version }}
+            GIT_SHA=${{ github.sha }}
+          tags: ${{ env.REGISTRY }}/shopflow/${{ matrix.service }}:${{ steps.meta.outputs.tag }}
+          push: ${{ env.PUSH == 'true' }}
+          load: ${{ env.PUSH != 'true' }}              # PRs: keep it locally for the scan
+          provenance: mode=max                         # SLSA provenance attestation: who built it, from what
+          sbom: true                                   # SBOM attestation, stored next to the image
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Vulnerability scan (fail on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/shopflow/${{ matrix.service }}:${{ steps.meta.outputs.tag }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - if: env.PUSH == 'true'
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Sign the pushed image by digest (keyless, identity = this workflow on main)
+        if: env.PUSH == 'true'
+        env:
+          REF: ${{ env.REGISTRY }}/shopflow/${{ matrix.service }}@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$REF"
+      - name: Build record for the release manifest
+        if: env.PUSH == 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p build-record
+          node -e 'console.log(JSON.stringify({ service: process.env.SERVICE, version: process.env.VERSION, tag: process.env.TAG, digest: process.env.DIGEST }))' \
+            > "build-record/$SERVICE.json"
+      - if: env.PUSH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.service }}
+          path: build-record/
+          retention-days: 7
+
+  release:
+    needs: [changes, images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.build_nothing != 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write                          # create the GitHub release that carries release.json
+      actions: write                           # start deploy.yml
+    concurrency: release-main                  # releases are cumulative: one at a time, in order
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --no-audit --no-fund --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: built
+          merge-multiple: true
+      - name: release.json = previous release + the images this run built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous
+          if gh release download --pattern release.json --dir previous 2>/dev/null; then echo "previous: $(jq -r .gitSha previous/release.json)"; fi
+          prev=(); [ -f previous/release.json ] && prev=(--previous previous/release.json)
+          node tools/release-manifest.js --registry "$REGISTRY" --sha "$GITHUB_SHA" --built built "${prev[@]}" > release.json
+          cat release.json
+      - name: Publish the release and start the deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="release-${GITHUB_SHA::7}"
+          gh release create "$tag" release.json --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Rebuilt: $(jq -r '.rebuilt | join(", ")' release.json). Deploy: staging, then production (approval)."
+          gh workflow run deploy.yml -f release="$tag"

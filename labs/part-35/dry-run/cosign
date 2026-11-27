@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+echo "cosign $1 ${2##*/} identity=${4}" >> "$CALLS"; exit 0

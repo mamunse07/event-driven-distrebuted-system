@@ -1,0 +1,166 @@
+# ShopFlow local infrastructure — data stores (RabbitMQ since Part 9, Kafka since Part 11).
+# Services on the host:      docker compose up -d                  + npm run dev:* (Part 3 onwards)
+# Services in containers:    docker compose -f compose.yaml -f compose.app.yaml up -d --build   (Part 31)
+# The published ports below are for the host-run services and your tools — never publish a database in production.
+name: shopflow
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in infrastructure/docker/.env}
+      # Per-service passwords consumed by the init script (local development only)
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?}
+      USER_DB_PASSWORD: ${USER_DB_PASSWORD:?}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?}
+      REPORTING_DB_PASSWORD: ${REPORTING_DB_PASSWORD:?}
+    ports: ["5432:5432"]
+    volumes:
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  mongo:
+    image: mongo:8.0
+    # Single-node replica set: MongoDB multi-document transactions (our outbox) REQUIRE a replica set.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports: ["27017:27017"]
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      # Initiates the replica set on first run, then reports healthy once a primary exists.
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Cache + checkout limiter (ADR-006): losing a key is harmless, so LRU eviction.
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Gateway rate limits (Part 22, ADR-006 decision 6): counters must not be evicted by cache pressure.
+  redis-ratelimit:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--save", ""]
+    ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    # 4.x: quorum queues are the replicated type; classic mirrored queues no longer exist.
+    # Pin the exact minor in real environments; check the current 4.x tag when you set this up.
+    image: rabbitmq:4.1-management
+    hostname: rabbitmq            # the node name (and so the data dir) depends on the hostname
+    environment:
+      RABBITMQ_DEFAULT_USER: shopflow
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set in infrastructure/docker/.env}
+      RABBITMQ_DEFAULT_VHOST: shopflow
+    ports:
+      - "5672:5672"               # AMQP
+      - "15672:15672"             # management UI: http://localhost:15672
+      - "15692:15692"             # Prometheus metrics (rabbitmq_prometheus, on by default in the image) — Part 29
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  kafka:
+    # Apache Kafka 4.x: KRaft only (ZooKeeper was removed in 4.0). One node that is both
+    # broker and controller — fine for development, NEVER for production (Part 11.5).
+    # Pin the exact version; check the current 4.x release when you set this up.
+    image: apache/kafka:4.1.0
+    hostname: kafka
+    ports: ["9092:9092"]
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw    # fixed base64 UUID, so the data volume survives container re-creation
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      # Part 31.3: TWO client listeners. A broker tells clients where to connect (advertised listener):
+      # "localhost:9092" is right for a process on the host and WRONG inside a container (its own localhost).
+      KAFKA_LISTENERS: PLAINTEXT://:9092,DOCKER://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,DOCKER://kafka:29092   # host · containers
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,DOCKER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: DOCKER
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"               # topics come from the catalog (npm run kafka:topics)
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1              # single node: internal topics cannot have 3 replicas
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  # ---- Part 29: observability (docker compose --profile observability up -d) ----------------------
+  # Pin exact versions in real environments. Jaeger keeps traces in memory (lost on restart): fine locally.
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    profiles: [observability]
+    ports:
+      - "16686:16686"             # UI and query API
+      - "4318:4318"               # OTLP/HTTP — services: OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [observability]
+    ports: ["9090:9090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]   # the services run on the host
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ../observability/slo-rules.yml:/etc/prometheus/slo-rules.yml:ro
+      - ../observability/red-use-rules.yml:/etc/prometheus/red-use-rules.yml:ro
+  loki:
+    image: grafana/loki:3.2.1
+    profiles: [observability]
+    ports: ["3100:3100"]
+    command: ["-config.file=/etc/loki/loki.yaml", "-config.expand-env=true"]
+    environment:
+      LOKI_DATA: /loki
+    volumes:
+      - ../observability/loki.yaml:/etc/loki/loki.yaml:ro
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: [observability]
+    ports: ["3300:3000"]          # http://localhost:3300 (3000 is order-service's default port)
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ../observability/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/shopflow.yaml:ro
+
+volumes:
+  postgres-data:
+  mongo-data:
+  rabbitmq-data:
+  kafka-data:

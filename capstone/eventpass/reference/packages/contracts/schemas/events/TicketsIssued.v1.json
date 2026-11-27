@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eventpass/events/TicketsIssued.v1",
+  "title": "TicketsIssued v1 (Appendix C reference — fields to be designed by the submission)",
+  "type": "object",
+  "required": ["orderId"],
+  "properties": { "orderId": { "type": "string" } }
+}

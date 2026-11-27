@@ -1,0 +1,21 @@
+# Part 12.9 preview (deployed for real in Part 32): scale the reporting worker on Kafka lag.
+# KEDA's Kafka scaler reads the group's lag; replicas never exceed the partition count (12),
+# because extra members of a group get no partition.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: reporting-worker
+spec:
+  scaleTargetRef:
+    name: reporting-worker            # the Deployment
+  minReplicaCount: 1
+  maxReplicaCount: 12                 # = partitions of ordering.order-events.v1
+  cooldownPeriod: 300                 # scale down slowly: every scale event is a rebalance
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.shopflow.svc:9092
+        consumerGroup: reporting-service.order-facts.v1
+        topic: ordering.order-events.v1
+        lagThreshold: "500"           # target lag PER REPLICA (records)
+        offsetResetPolicy: earliest

@@ -1,0 +1,31 @@
+{
+  "name": "@shopflow/product-service",
+  "version": "0.36.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start:api": "node --import @shopflow/observability/register src/api.js",
+    "dev:api": "node --import @shopflow/observability/register --env-file=.env --watch src/api.js",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@shopflow/contracts": "1.2.0",
+    "supertest": "^7.3.1",
+    "vitest": "^5.0.3"
+  },
+  "dependencies": {
+    "@shopflow/cache": "1.2.0",
+    "@shopflow/messaging": "1.2.0",
+    "@shopflow/observability": "*",
+    "@shopflow/service-kit": "1.1.0",
+    "express": "^5.2.1",
+    "helmet": "^8.3.0",
+    "jose": "^6.2.12",
+    "mongodb": "^7.7.0",
+    "uuid": "^14.0.2",
+    "zod": "^4.6.5"
+  }
+}

@@ -1,0 +1,88 @@
+# Lab only: the data stores and two fakes run on the host, reachable from pods at the docker0 address.
+# A Service without a selector + an EndpointSlice = a stable in-cluster name for something outside.
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: postgres-host
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: postgres }
+addressType: IPv4
+ports: [{ name: postgres, port: 5432 }]
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: rabbitmq-host
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: rabbitmq }
+addressType: IPv4
+ports: [{ name: amqp, port: 5672 }]
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: kafka-host
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: kafka }
+addressType: IPv4
+ports: [{ name: kafka, port: 29092 }]        # the lab's kfake listens (and advertises) 172.17.0.1:29092-29094
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: redis-host
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: redis }
+addressType: IPv4
+ports: [{ name: redis, port: 6379 }]
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: auth-service, namespace: shopflow }
+spec: { ports: [{ name: http, port: 3001 }] }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: auth-service-lab
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: auth-service }
+addressType: IPv4
+ports: [{ name: http, port: 3001 }]
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: product-service, namespace: shopflow }
+spec: { ports: [{ name: http, port: 3002 }] }
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: product-service-lab
+  namespace: shopflow
+  labels: { kubernetes.io/service-name: product-service }
+addressType: IPv4
+ports: [{ name: http, port: 3002 }]
+endpoints: [{ addresses: ["172.17.0.1"] }]
+---
+# egress to everything above (production: the VPC's data subnets, Part 34)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-data-stores, namespace: shopflow }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/part-of: shopflow } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ ipBlock: { cidr: 172.17.0.1/32 } }]
+      ports:
+        - { port: 5432 }
+        - { port: 5672 }
+        - { port: 29092, endPort: 29094 }
+        - { port: 6379 }
+        - { port: 3001 }
+        - { port: 3002 }

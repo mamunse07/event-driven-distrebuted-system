@@ -1,0 +1,265 @@
+openapi: 3.1.0
+info:
+  title: ShopFlow order-service API
+  # Part 36: semver of the CONTRACT, checked by tools/api-diff.js — patch = wording, minor = additive,
+  # major = never in this file (a breaking change is a new major: /api/v2, a new document).
+  version: 1.1.0
+  description: >-
+    Clients send `ShopFlow-Client: <name>/<version>` (web, ios, android) — used to decide when a deprecated
+    feature can be retired, never for authorization. Clients must ignore response fields and headers they do not
+    know, and treat an unknown 4xx/5xx like the nearest documented one (tolerant reader, ADR-033).
+servers:
+  - url: https://api.shopflow.example/api/v1
+security:
+  - bearerAuth: []
+paths:
+  /orders:
+    post:
+      summary: Place an order (asynchronous checkout)
+      operationId: placeOrder
+      # Part 36.5: deprecations of a request SHAPE. The code (src/adapters/http/deprecations.js) must say the same
+      # (provider test); `npm run check:api` fails once a sunset has passed and the entry is still here.
+      x-shopflow-deprecations:
+        - feature: order-without-expected-total
+          since: 2026-12-01T00:00:00Z
+          sunset: 2027-03-01T00:00:00Z
+          doc: https://docs.shopflow.example/api/changes/2026-12-expected-total
+          # after the sunset, api-diff lets exactly this breaking change through (the contract step)
+          allowsAfterSunset: ['request body: reader requires "expectedTotalAmount"']
+          description: >-
+            An order without `expectedTotalAmount` is answered with Deprecation / Sunset / Link headers. From the
+            sunset on it is refused (422 EXPECTED_TOTAL_REQUIRED); until then the rule reaches customers gradually
+            (feature flag checkout.require-expected-total, Part 35.6).
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID, bare or as a quoted structured-field string ("8e03978e-…", the IETF draft's
+            form). Same key + same body within 24 hours → the same order (202, header idempotent-replayed: true,
+            current order state), never a second one. Same key + different body → 409. After 24 hours the key
+            expires and may be reused for a new order (Part 18, ADR-018). A retry after 429 or 503 must reuse it.
+            Generate it once per checkout INTENT (when the customer starts paying for this cart), never per HTTP
+            attempt or per click: a new key is a new order (Part 38.6).
+          # the schema stays format: uuid — a regex for the quoted form would be a "new pattern" that no tool can prove
+          # wider than the old one (api-diff reports it as breaking, correctly conservative). The text says it.
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaceOrderRequest' }
+      responses:
+        '202':
+          description: Accepted. The order is PENDING; poll the Location URL for the final state.
+          headers:
+            Location: { required: true, schema: { type: string }, description: 'URL of the order, e.g. /orders/ord_01J9ZK3Q7V' }
+            idempotent-replayed: { schema: { type: string, enum: ['true'] }, description: 'present when this is the answer to an earlier request with the same key' }
+            Deprecation: { $ref: '#/components/headers/Deprecation' }
+            Sunset: { $ref: '#/components/headers/Sunset' }
+            Link: { $ref: '#/components/headers/Link' }
+            RateLimit-Policy: { $ref: '#/components/headers/RateLimit-Policy' }
+            RateLimit: { $ref: '#/components/headers/RateLimit' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '409': { description: Same Idempotency-Key reused with a different body, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '422':
+          description: 'UNKNOWN_PRODUCT, PRICE_CHANGED, EXPECTED_TOTAL_REQUIRED (see x-shopflow-deprecations), domain rules'
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '429':
+          description: >-
+            More than CHECKOUT_RATE_LIMIT checkouts (default 10) by this customer in the window (default 10 min),
+            policy "checkout". Retry after `Retry-After` seconds with the SAME Idempotency-Key (Part 21.4).
+            The gateway may also answer 429 for its own policies ("edge-user", "edge-anonymous").
+          headers:
+            Retry-After: { required: true, schema: { type: integer } }
+            RateLimit-Policy: { $ref: '#/components/headers/RateLimit-Policy' }
+            RateLimit: { $ref: '#/components/headers/RateLimit' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '503':
+          description: A dependency is unavailable. Retry after `Retry-After` seconds with the SAME Idempotency-Key.
+          headers:
+            Retry-After: { required: true, schema: { type: integer } }
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    get:
+      summary: List my orders
+      description: >-
+        Keyset pagination (ADR-033): follow `nextCursor` until it is null. A cursor belongs to the filters and sort
+        it was made for — reusing it with others is 400 CURSOR_QUERY_MISMATCH. No total count (it would cost a
+        scan per page). Unknown query parameters are ignored.
+      operationId: listMyOrders
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }   # (the server refuses > 500 characters since Part 5; documenting that now would read as a narrowing — api-diff said so)
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: status, in: query, description: 'only orders in this status (Part 36.3)', schema: { $ref: '#/components/schemas/OrderStatus' } }
+        - { name: sort, in: query, description: 'by creation time; "-" = newest first (Part 36.3)', schema: { type: string, enum: ['-createdAt', 'createdAt'], default: '-createdAt' } }
+      responses:
+        '200':
+          description: A page of orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, nextCursor]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Order' } }
+                  nextCursor: { type: [string, 'null'] }
+        '400':
+          description: 'VALIDATION_FAILED (status, sort, limit), INVALID_CURSOR, CURSOR_QUERY_MISMATCH — documented in Part 36; answered since Part 5'
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '401': { $ref: '#/components/responses/Problem' }
+  /orders/{orderId}:
+    get:
+      summary: Get one of my orders
+      operationId: getOrder
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /orders/{orderId}/timeline:
+    get:
+      summary: History of one of my orders (Part 19.4; added to this contract in Part 21 — erratum)
+      description: Synchronous read model, written in the same transaction as every status change. Orders placed before Part 19 have one entry.
+      operationId: getOrderTimeline
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Entries oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orderId, status, entries]
+                properties:
+                  orderId: { type: string }
+                  status: { type: string }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [status, at]
+                      properties:
+                        status: { type: string, description: 'order status, or REFUND_REQUESTED / REFUNDED' }
+                        reason: { type: [string, 'null'] }
+                        at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  headers:
+    Deprecation: { description: 'RFC 9745 — the request used a deprecated feature, since @<epoch>', schema: { type: string } }
+    Sunset: { description: 'RFC 8594 — from this HTTP-date on, the deprecated feature stops working', schema: { type: string } }
+    Link: { description: 'rel="deprecation" (what to do instead) or rel="successor-version"', schema: { type: string } }
+    RateLimit-Policy: { description: 'draft-ietf-httpapi-ratelimit-headers-11, e.g. "edge-user";q=600;w=60, "checkout";q=10;w=600', schema: { type: string } }
+    RateLimit: { description: 'draft-ietf-httpapi-ratelimit-headers-11, e.g. "edge-user";r=599;t=60, "checkout";r=9;t=600', schema: { type: string } }
+    # The older draft's three fields, still sent (Part 36.4). Removed on the sunset only if no client version
+    # that reads them is still in use (ADR-033) — a server cannot see which headers a client reads.
+    RateLimit-Limit: { deprecated: true, x-sunset: 2027-06-01T00:00:00Z, x-successor: RateLimit-Policy, description: 'quota (older draft)', schema: { type: string } }
+    RateLimit-Remaining: { deprecated: true, x-sunset: 2027-06-01T00:00:00Z, x-successor: RateLimit, description: 'remaining (older draft)', schema: { type: string } }
+    RateLimit-Reset: { deprecated: true, x-sunset: 2027-06-01T00:00:00Z, x-successor: RateLimit, description: 'seconds to reset (older draft)', schema: { type: string } }
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    OrderStatus:
+      type: string
+      enum: [PENDING, AWAITING_PAYMENT, CONFIRMED, CANCELLING, CANCELLED]
+    PlaceOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [currency, items, shippingAddress, paymentToken]
+      properties:
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: EUR }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity]
+            properties:
+              sku: { type: string, example: TSHIRT-RED-M }
+              quantity: { type: integer, minimum: 1, maximum: 100 }
+        expectedTotalAmount:
+          type: integer
+          description: >-
+            Total (minor units) the customer saw. If the current total differs, the order is rejected
+            (422 PRICE_CHANGED). Omitting it is deprecated (x-shopflow-deprecations): required from 2027-03-01.
+        shippingAddress: { $ref: '#/components/schemas/Address' }
+        paymentToken:
+          type: string
+          description: Single-use token from the PSP's hosted card fields. Card data never reaches ShopFlow.
+    Address:
+      type: object
+      required: [recipientName, line1, postalCode, city, countryCode]
+      properties:
+        recipientName: { type: string }
+        line1: { type: string }
+        line2: { type: [string, 'null'] }
+        postalCode: { type: string }
+        city: { type: string }
+        countryCode: { type: string, pattern: '^[A-Z]{2}$' }
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor: { type: integer, description: Minor units (cents) }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
+    Order:
+      type: object
+      required: [id, status, currency, totalAmount, total, lines, createdAt]
+      properties:
+        id: { type: string, example: ord_01J9ZK3Q7V }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        currency: { type: string }
+        totalAmount:
+          type: integer
+          description: Minor units (cents). Use `total` (Part 36.6).
+          deprecated: true
+          x-removed-in: v2
+        total: { $ref: '#/components/schemas/Money' }
+        cancellationReason: { type: [string, 'null'] }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [sku, productName, unitPrice, quantity]
+            properties:
+              sku: { type: string }
+              productName: { type: string }
+              unitPrice: { type: integer }
+              quantity: { type: integer }
+        createdAt: { type: string, format: date-time }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string, description: 'machine-readable code, e.g. PRICE_CHANGED — clients branch on this' }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        requestId: { type: string }
+        violated-policies: { type: array, items: { type: string }, description: 'on 429 (draft-11 quota-exceeded)' }

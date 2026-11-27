@@ -1,0 +1,2 @@
+# the naive build has (almost) no .dockerignore — Docker uses <Dockerfile>.dockerignore when it exists
+.git

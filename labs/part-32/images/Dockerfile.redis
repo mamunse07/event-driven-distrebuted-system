@@ -1,0 +1,9 @@
+# Lab stand-in for redis:7.x (no Docker Hub here): Ubuntu's redis-server on the lab base, non-root.
+FROM shopflow-lab/noble:minbase
+RUN echo "deb http://archive.ubuntu.com/ubuntu noble main universe" > /etc/apt/sources.list \
+ && apt-get update && apt-get install -y --no-install-recommends redis-server && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /data && chown redis:redis /data
+USER redis
+WORKDIR /data
+EXPOSE 6379
+ENTRYPOINT ["redis-server"]

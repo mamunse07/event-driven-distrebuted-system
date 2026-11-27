@@ -1,0 +1,39 @@
+# EventPass — reference SLOs (Appendix C), ShopFlow's format (infrastructure/observability/slos.yaml, Part 30).
+# The metric names are the design's; nothing emits them yet.
+window: 28d
+slos:
+  - name: onsale-hold
+    journey: "An admitted shopper holds seats during an on-sale"
+    sli: "hold requests answered without a server error within 1 s"
+    objective: 0.99
+    owner: commerce
+    valid: sum(rate(hold_requests_total[{{window}}]))
+    bad: sum(rate(hold_requests_total[{{window}}])) - sum(rate(hold_request_duration_seconds_bucket{le="1",outcome!="error"}[{{window}}]))
+  - name: checkout-completion
+    journey: "A held order is decided"
+    sli: "orders with a hold that are confirmed or refused within 60 s of payment submission"
+    objective: 0.995
+    owner: commerce
+    valid: sum(rate(orders_submitted_total[{{window}}]))
+    bad: sum(rate(orders_submitted_total[{{window}}])) - sum(rate(order_decision_seconds_bucket{le="60"}[{{window}}]))
+  - name: admission-fairness
+    journey: "People in the waiting room are admitted in arrival order"
+    sli: "admissions whose position was not overtaken by more than 100 later arrivals"
+    objective: 0.999
+    owner: platform
+    valid: sum(rate(admissions_total[{{window}}]))
+    bad: sum(rate(admissions_out_of_order_total[{{window}}]))
+  - name: entry-scan
+    journey: "A ticket holder passes the gate"
+    sli: "scans decided on the scanner within 500 ms, online or offline"
+    objective: 0.999
+    owner: access
+    valid: sum(rate(gate_scans_total[{{window}}]))
+    bad: sum(rate(gate_scans_total[{{window}}])) - sum(rate(gate_scan_duration_seconds_bucket{le="0.5"}[{{window}}]))
+  - name: event-pages
+    journey: "A fan finds an event and sees whether seats are left"
+    sli: "event page and search requests at the edge that did not fail on our side and answered within 500 ms"
+    objective: 0.999
+    owner: discovery
+    valid: sum(rate(edge_request_duration_seconds_count{route=~"events.read|search"}[{{window}}]))
+    bad: sum(rate(edge_request_duration_seconds_count{route=~"events.read|search"}[{{window}}])) - sum(rate(edge_request_duration_seconds_bucket{route=~"events.read|search",le="0.5",status_class!="5xx"}[{{window}}]))

@@ -1,0 +1,21 @@
+# Part 32.6 (closing Part 30.4): ROUTING. severity=page wakes someone; severity=ticket goes to the team queue.
+# Lab receivers are webhooks the lab listens on; production: PagerDuty/Opsgenie and the issue tracker.
+route:
+  receiver: ticket-queue                 # default: nothing pages unless it says so
+  group_by: [alertname, slo]
+  group_wait: 10s                        # lab-sized; production: 30s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: on-call-pager
+      repeat_interval: 1h
+inhibit_rules:                           # while a page burns, the slower tickets for the SAME SLO are noise
+  - source_matchers: ['severity="page"']
+    target_matchers: ['severity="ticket"']
+    equal: [slo]
+receivers:
+  - name: on-call-pager
+    webhook_configs: [{ url: 'http://172.17.0.1:3904/page', send_resolved: true }]
+  - name: ticket-queue
+    webhook_configs: [{ url: 'http://172.17.0.1:3904/ticket', send_resolved: true }]

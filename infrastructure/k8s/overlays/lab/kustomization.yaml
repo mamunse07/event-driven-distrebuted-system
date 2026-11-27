@@ -1,0 +1,40 @@
+# Part 32 lab overlay — a single-node k3s on the lab machine (labs/part-32/README in the chapter):
+#   - images from the local Docker (k3s --docker), tags 0.31.0
+#   - data stores on the HOST (no images for them here): Services → EndpointSlices with the docker0 address
+#   - auth-service and product-service are played by the lab, also on the host
+#   - the gateway's rate-limit Redis runs IN the cluster as a StatefulSet (32.3, 32.7)
+#   - secrets from ./secrets (git-ignored), written by ./make-secrets.sh from local-only values
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - external-endpoints.yaml
+  - redis-ratelimit.yaml
+# The lab node has 2 CPUs. With 2 replicas of every worker the CPU REQUESTS (not the usage) leave no room for
+# a rolling update's extra pod (maxSurge 1 → Pending, "Insufficient cpu"): one replica per worker here.
+replicas:
+  - { name: order-service-worker, count: 1 }
+  - { name: inventory-service-worker, count: 1 }
+  - { name: payment-service-worker, count: 1 }
+images:
+  - { name: shopflow/api-gateway, newTag: "0.32.0" }
+  - { name: shopflow/order-service, newTag: "0.32.0" }
+  - { name: shopflow/inventory-service, newTag: "0.32.0" }
+  - { name: shopflow/payment-service, newTag: "0.32.0" }
+secretGenerator:                       # name + content hash: a changed secret rolls the pods that use it
+  - name: order-service
+    namespace: shopflow
+    files: [database-url=secrets/order_db_url, payment-token-key=secrets/payment_token_key, rabbitmq-url=secrets/rabbitmq_url, service-client-secret=secrets/order_service_client_secret]
+  - name: inventory-service
+    namespace: shopflow
+    files: [database-url=secrets/inventory_db_url, rabbitmq-url=secrets/rabbitmq_url]
+  - name: payment-service
+    namespace: shopflow
+    files: [database-url=secrets/payment_db_url, rabbitmq-url=secrets/rabbitmq_url]
+patches:
+  # Part 37: services refuse an unverified database/Redis connection when NODE_ENV=production. The lab's data
+  # stores have no TLS — this overlay, and only this one, says so out loud.
+  - target: { kind: ConfigMap, name: shopflow-common }
+    patch: |-
+      - { op: add, path: /data/DATABASE_TLS_REQUIRED, value: "false" }
+      - { op: add, path: /data/REDIS_TLS_REQUIRED, value: "false" }

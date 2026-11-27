@@ -1,0 +1,9 @@
+# Part 32.6: the namespace enforces the "restricted" Pod Security Standard: a pod that runs as root, keeps
+# capabilities, allows privilege escalation or has no seccomp profile is REJECTED at admission.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shopflow
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

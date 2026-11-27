@@ -1,0 +1,25 @@
+# Part 31.1 — the build context is an allow-list in spirit: nothing secret, nothing the image does not run.
+# Without this file `COPY . .` sends ~300 MB (node_modules) and every .env to the builder.
+**/node_modules
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/coverage
+**/*.log
+.git
+.github
+docs
+labs
+load
+tools
+infrastructure
+**/test
+**/tests
+**/*.test.js
+**/vitest.config.*
+**/pact
+**/pacts
+**/Dockerfile*
+.dockerignore

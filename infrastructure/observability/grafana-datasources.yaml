@@ -1,0 +1,29 @@
+# Part 29 — Grafana data sources: metrics → Prometheus, logs → Loki, traces → Jaeger,
+# with links between them: a log line's trace_id opens the trace; a trace's span opens its logs.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      derivedFields:
+        - name: trace_id
+          matcherRegex: '"trace_id":"([0-9a-f]{32})"'
+          datasourceUid: jaeger
+          url: '$${__value.raw}'
+  - name: Jaeger
+    uid: jaeger
+    type: jaeger
+    url: http://jaeger:16686
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        filterByTraceID: true
+        customQuery: true
+        query: '{env=~".+"} | json | trace_id="$${__trace.traceId}"'

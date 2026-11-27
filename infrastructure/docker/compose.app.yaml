@@ -1,0 +1,306 @@
+# Part 31.2 — ShopFlow's services as containers, on top of the infrastructure in compose.yaml.
+#
+#   ./dev-secrets.sh                                              # once: local-only secrets → ./secrets/
+#   docker compose -f compose.yaml -f compose.app.yaml up -d --build
+#   curl -s localhost:8080/health/ready                           # the ONLY published application port
+# First start only — order-service's client identity at auth-service (Part 23.5), then restart order-service:
+#   DATABASE_URL=postgresql://auth_svc:auth_dev_pw@localhost:5432/auth_db node tools/auth-admin.js \
+#     create-client order-service catalog.prices:read   → put the printed secret into ./secrets/order_service_client_secret
+#
+# One image per service (../../Dockerfile, SERVICE build arg); the API and the worker of a service run the
+# same image with a different argument. Schema migrations are one-shot containers that must succeed before
+# the service's API and worker start (Part 28.4: the app also refuses to start on an old schema).
+# Local development only: production runs on Kubernetes (Part 32) with the same images and variables.
+
+x-build: &build
+  context: ../..
+  dockerfile: Dockerfile
+  args: &build-args
+    BUILD_IMAGE: ${NODE_BUILD_IMAGE:-node:24-bookworm-slim}
+    RUNTIME_IMAGE: ${NODE_RUNTIME_IMAGE:-node:24-bookworm-slim}
+    GIT_SHA: ${GIT_SHA:-unknown}
+
+# Every ShopFlow process: hardening, limits, shutdown and logs (31.4–31.6)
+x-node: &node
+  restart: unless-stopped
+  init: false                       # node is PID 1 and handles SIGTERM itself (31.6) — no tini needed
+  stop_grace_period: 30s            # Docker's default is 10 s; our shutdown may take SHUTDOWN_TIMEOUT_MS = 25 s
+  read_only: true                   # the root filesystem cannot be written …
+  tmpfs: [/tmp]                     # … except a small scratch space in memory
+  cap_drop: [ALL]                   # no Linux capabilities: binds ports > 1024, needs none
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file               # stdout JSON (pino) → Docker → Promtail/Alloy (Part 29); rotate locally
+    options: { max-size: "10m", max-file: "3" }
+
+x-env: &env
+  NODE_ENV: production
+  DATABASE_TLS_REQUIRED: "false"   # Part 37: local data stores have no TLS; production refuses unverified connections
+  REDIS_TLS_REQUIRED: "false"
+  LOG_LEVEL: info
+  SERVICE_VERSION: ${SHOPFLOW_VERSION:-dev}
+  METRICS_PORT: "9464"              # Part 32 erratum: without it no process served /metrics (register.js has no default)
+  JWT_ISSUER: http://auth-service:3001
+  JWT_AUDIENCE: shopflow-api
+  JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+  KAFKA_BROKERS: kafka:29092        # the "DOCKER" listener of the broker (compose.yaml)
+  SHUTDOWN_DRAIN_MS: "2000"         # no load balancer endpoints to drain locally (Kubernetes: 5 s, Part 32)
+
+x-api-limits: &api-limits           # starting points from labs/part-31/limits-lab.js — measure, then set
+  resources:
+    limits: { cpus: "1.0", memory: 512M }
+    reservations: { memory: 256M }
+x-worker-limits: &worker-limits
+  resources:
+    limits: { cpus: "0.5", memory: 384M }
+    reservations: { memory: 192M }
+
+services:
+  # ---------------------------------------------------------------- edge
+  api-gateway:
+    <<: *node
+    image: shopflow/api-gateway:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: api-gateway } }
+    ports: ["8080:8080"]            # the only port published to the host
+    environment:
+      <<: *env
+      PORT: "8080"
+      TRUST_PROXY_HOPS: "0"         # nothing in front of it locally (Part 22)
+      AUTH_SERVICE_URL: http://auth-service:3001
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      SEARCH_SERVICE_URL: http://search-service-api:3009
+      ORDER_SERVICE_URL: http://order-service-api:3000
+      INVENTORY_SERVICE_URL: http://inventory-service-api:3004
+      PAYMENT_SERVICE_URL: http://payment-service-api:3006
+      RATE_LIMIT_REDIS_URL: redis://redis-ratelimit:6379
+      GATEWAY_INSTANCES: "1"
+    networks: [edge, default]
+    deploy: *api-limits
+    depends_on:
+      redis-ratelimit: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- auth-service
+  auth-migrate:
+    image: shopflow/auth-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: auth-service } }
+    command: ["src/adapters/persistence/migrate.js"]
+    restart: "no"
+    environment: { DATABASE_URL_FILE: /run/secrets/auth_db_url }
+    secrets: [auth_db_url]
+    depends_on: { postgres: { condition: service_healthy } }
+  auth-service:
+    <<: *node
+    image: shopflow/auth-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: auth-service } }
+    environment:
+      <<: *env
+      PORT: "3001"
+      DATABASE_URL_FILE: /run/secrets/auth_db_url
+      AUTH_KEY_ENCRYPTION_KEY_FILE: /run/secrets/auth_key_encryption_key
+      RATE_LIMIT_REDIS_URL: redis://redis-ratelimit:6379
+    secrets: &auth-secrets [auth_db_url, auth_key_encryption_key]
+    deploy: *api-limits
+    depends_on:
+      auth-migrate: { condition: service_completed_successfully }
+      redis-ratelimit: { condition: service_healthy }
+
+  auth-service-worker:
+    <<: *node
+    image: shopflow/auth-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment:
+      <<: *env
+      DATABASE_URL_FILE: /run/secrets/auth_db_url
+      AUTH_KEY_ENCRYPTION_KEY_FILE: /run/secrets/auth_key_encryption_key
+      HEALTHCHECK_URL: http://127.0.0.1:3101/health/ready
+    secrets: *auth-secrets
+    deploy: *worker-limits
+    depends_on: { auth-migrate: { condition: service_completed_successfully } }
+
+  # ---------------------------------------------------------------- catalogue (MongoDB)
+  product-service:
+    <<: *node
+    image: shopflow/product-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: product-service } }
+    environment:
+      <<: *env
+      PORT: "3002"
+      MONGO_URL: mongodb://mongo:27017/catalog?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+    deploy: *api-limits
+    depends_on: { mongo: { condition: service_healthy }, redis: { condition: service_healthy } }
+  search-service-api:
+    <<: *node
+    image: shopflow/search-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: search-service } }
+    environment: { <<: *env, PORT: "3009", MONGO_URL: "mongodb://mongo:27017/search?replicaSet=rs0" }
+    deploy: *api-limits
+    depends_on: { mongo: { condition: service_healthy } }
+  search-service-worker:
+    <<: *node
+    image: shopflow/search-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment:
+      <<: *env
+      MONGO_URL: mongodb://mongo:27017/search?replicaSet=rs0
+      HEALTHCHECK_URL: http://127.0.0.1:3109/health/ready
+    deploy: *worker-limits
+    depends_on: { mongo: { condition: service_healthy }, kafka: { condition: service_healthy } }
+
+  # ---------------------------------------------------------------- order-service
+  order-migrate:
+    image: shopflow/order-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: order-service } }
+    command: ["src/adapters/persistence/migrate.js"]
+    restart: "no"
+    environment: { DATABASE_URL_FILE: /run/secrets/order_db_url }
+    secrets: [order_db_url]
+    depends_on: { postgres: { condition: service_healthy } }
+  order-service-api:
+    <<: *node
+    image: shopflow/order-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: order-service } }
+    environment: &order-env
+      <<: *env
+      PORT: "3000"
+      DATABASE_URL_FILE: /run/secrets/order_db_url
+      PAYMENT_TOKEN_KEY_FILE: /run/secrets/payment_token_key
+      PAYMENT_TOKEN_STORAGE: encrypted
+      RABBITMQ_URL_FILE: /run/secrets/rabbitmq_url
+      # Part 23.5: in production order-service refuses to start without a service identity for product-service
+      AUTH_TOKEN_URL: http://auth-service:3001/oauth/token
+      SERVICE_CLIENT_SECRET_FILE: /run/secrets/order_service_client_secret
+      PRODUCT_SERVICE_URL: http://product-service:3002
+      REDIS_URL: redis://redis:6379
+    secrets: &order-secrets [order_db_url, payment_token_key, rabbitmq_url, order_service_client_secret]
+    deploy: *api-limits
+    depends_on: &order-deps
+      order-migrate: { condition: service_completed_successfully }
+  order-service-worker:
+    <<: *node
+    image: shopflow/order-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment:
+      <<: *order-env
+      HEALTHCHECK_URL: http://127.0.0.1:3100/health/ready
+    secrets: *order-secrets
+    deploy: *worker-limits
+    depends_on:
+      <<: *order-deps
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- inventory-service
+  inventory-migrate:
+    image: shopflow/inventory-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: inventory-service } }
+    command: ["src/adapters/persistence/migrate.js"]
+    restart: "no"
+    environment: { DATABASE_URL_FILE: /run/secrets/inventory_db_url }
+    secrets: [inventory_db_url]
+    depends_on: { postgres: { condition: service_healthy } }
+  inventory-service-api:
+    <<: *node
+    image: shopflow/inventory-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: inventory-service } }
+    environment: &inventory-env
+      <<: *env
+      PORT: "3004"
+      DATABASE_URL_FILE: /run/secrets/inventory_db_url
+      RABBITMQ_URL_FILE: /run/secrets/rabbitmq_url
+    secrets: &inventory-secrets [inventory_db_url, rabbitmq_url]
+    deploy: *api-limits
+    depends_on: &inventory-deps { inventory-migrate: { condition: service_completed_successfully } }
+  inventory-service-worker:
+    <<: *node
+    image: shopflow/inventory-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment: { <<: *inventory-env, HEALTHCHECK_URL: "http://127.0.0.1:3104/health/ready" }
+    secrets: *inventory-secrets
+    deploy: *worker-limits
+    depends_on:
+      <<: *inventory-deps
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- payment-service
+  payment-migrate:
+    image: shopflow/payment-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: payment-service } }
+    command: ["src/adapters/persistence/migrate.js"]
+    restart: "no"
+    environment: { DATABASE_URL_FILE: /run/secrets/payment_db_url }
+    secrets: [payment_db_url]
+    depends_on: { postgres: { condition: service_healthy } }
+  payment-service-api:
+    <<: *node
+    image: shopflow/payment-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: payment-service } }
+    environment: &payment-env
+      <<: *env
+      PORT: "3006"
+      DATABASE_URL_FILE: /run/secrets/payment_db_url
+      PAYFAST_WEBHOOK_SECRET_FILE: /run/secrets/payfast_webhook_secret
+      RABBITMQ_URL_FILE: /run/secrets/rabbitmq_url
+    secrets: &payment-secrets [payment_db_url, payfast_webhook_secret, rabbitmq_url]
+    deploy: *api-limits
+    depends_on: &payment-deps { payment-migrate: { condition: service_completed_successfully } }
+  payment-service-worker:
+    <<: *node
+    image: shopflow/payment-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment: { <<: *payment-env, HEALTHCHECK_URL: "http://127.0.0.1:3106/health/ready" }
+    secrets: *payment-secrets
+    deploy: *worker-limits
+    depends_on:
+      <<: *payment-deps
+      rabbitmq: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- workers without an API
+  notification-service-worker:
+    <<: *node
+    image: shopflow/notification-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: notification-service } }
+    command: ["src/worker.js"]
+    environment: { <<: *env, RABBITMQ_URL_FILE: /run/secrets/rabbitmq_url, HEALTHCHECK_URL: "http://127.0.0.1:3108/health/ready" }
+    secrets: [rabbitmq_url]
+    deploy: *worker-limits
+    depends_on: { rabbitmq: { condition: service_healthy } }
+  reporting-migrate:
+    image: shopflow/reporting-service:${SHOPFLOW_VERSION:-dev}
+    build: { <<: *build, args: { <<: *build-args, SERVICE: reporting-service } }
+    command: ["src/adapters/persistence/migrate.js"]
+    restart: "no"
+    environment: { DATABASE_URL_FILE: /run/secrets/reporting_db_url }
+    secrets: [reporting_db_url]
+    depends_on: { postgres: { condition: service_healthy } }
+  reporting-service-worker:
+    <<: *node
+    image: shopflow/reporting-service:${SHOPFLOW_VERSION:-dev}
+    command: ["src/worker.js"]
+    environment:
+      <<: *env
+      DATABASE_URL_FILE: /run/secrets/reporting_db_url
+      HEALTHCHECK_URL: http://127.0.0.1:3110/health/ready
+    secrets: [reporting_db_url]
+    deploy: *worker-limits
+    depends_on:
+      reporting-migrate: { condition: service_completed_successfully }
+      kafka: { condition: service_healthy }
+
+networks:
+  edge: {}                          # the gateway's public side (in Kubernetes: the Ingress, Part 32)
+  # `default` (created by Compose) is the backend: every service and data store, reachable by service name
+
+secrets:                            # files from ./dev-secrets.sh, mounted read-only at /run/secrets/<name>
+  auth_db_url: { file: ./secrets/auth_db_url }
+  inventory_db_url: { file: ./secrets/inventory_db_url }
+  order_db_url: { file: ./secrets/order_db_url }
+  payment_db_url: { file: ./secrets/payment_db_url }
+  reporting_db_url: { file: ./secrets/reporting_db_url }
+  rabbitmq_url: { file: ./secrets/rabbitmq_url }
+  payment_token_key: { file: ./secrets/payment_token_key }
+  auth_key_encryption_key: { file: ./secrets/auth_key_encryption_key }
+  payfast_webhook_secret: { file: ./secrets/payfast_webhook_secret }
+  order_service_client_secret: { file: ./secrets/order_service_client_secret }   # see "first start" above

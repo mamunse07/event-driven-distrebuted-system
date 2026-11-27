@@ -1,0 +1,69 @@
+# Part 32.6 — zero trust inside the namespace: everything is denied, then each flow is allowed by name.
+# Egress to the data stores (outside the cluster) depends on where they are: each overlay adds it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-dns }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+---
+# the ingress controller → gateway (production overlay: the load balancer's subnets instead)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: api-gateway-ingress }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+      ports: [{ port: 8080 }]
+---
+# gateway → the APIs behind it
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: api-gateway-egress }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: { matchLabels: { app.kubernetes.io/component: api } }
+      ports: [{ port: 3000 }, { port: 3001 }, { port: 3002 }, { port: 3004 }, { port: 3006 }, { port: 3009 }]
+---
+# only the gateway may call the order API
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: order-service-api-ingress }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api } }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }
+      ports: [{ port: 3000 }]
+---
+# Prometheus (namespace monitoring) scrapes every ShopFlow process on :9464
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-metrics-scrape }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+      ports: [{ port: 9464 }]

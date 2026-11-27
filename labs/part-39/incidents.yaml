@@ -1,0 +1,35 @@
+# Part 39 — the incidents of this Part, each built from a REAL failure-lab run (labs/part-38/failure-lab.js).
+# The pack shows what on-call has: page or ticket, dashboards, signals, logs. Never the injected cause.
+# `until`: evidence up to that second only (the moment the reader joins the incident).
+incidents:
+  - id: "39.2"
+    title: Orders stuck awaiting payment — for some customers only
+    run: poison-reply
+    ticket: "Customer usr_7, 10:14: 'my order has said Awaiting payment for 10 minutes, but my bank already shows the charge'"
+    signals: [sagasOldestS, sagaPartitionAgeS, poisoned]
+    grep: BLOCKED
+    until: 74
+  - id: "39.3"
+    title: Payments are slow, nothing fails
+    run: psp-slow-6s-incident
+    ticket: "Support, 14:02: 'four customers in ten minutes say payment takes ages; nobody got an error'"
+    signals: [paymentQueueReady, paymentUnacked, pspP99, circuitOpen]
+    until: 49
+  - id: "39.4"
+    title: Fewer mugs available than on the shelf
+    run: rabbitmq
+    ticket: "Warehouse, 09:40: 'MUG-BLUE shows 37 fewer available than we have — since the broker maintenance at 09:15'"
+    signals: [outboxOldestS, readyMessages]
+    grep: saga timeout handled
+  - id: "39.6"
+    title: Checkout is ten times slower, no errors
+    run: db-latency
+    signals: [poolWaiting, outboxOldestS]
+    until: 49
+  - id: "39.7"
+    title: A wave of cancellations
+    run: cascade
+    ticket: "Customers, 16:30–16:33: 'my order was cancelled — out of stock? The product page says in stock'"
+    signals: [inventoryQueueReady, sagasOverdue]
+    grep: saga timeout handled
+    until: 160

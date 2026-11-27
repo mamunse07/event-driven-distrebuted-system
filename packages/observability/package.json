@@ -1,0 +1,31 @@
+{
+  "name": "@shopflow/observability",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Metrics (prom-client) and tracing (OpenTelemetry) for ShopFlow processes (Part 29)",
+  "exports": {
+    ".": "./src/index.js",
+    "./register": "./src/register.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.3"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/core": "2.11.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.222.0",
+    "@opentelemetry/instrumentation": "0.222.0",
+    "@opentelemetry/instrumentation-express": "0.70.0",
+    "@opentelemetry/instrumentation-http": "0.222.0",
+    "@opentelemetry/instrumentation-pg": "0.74.0",
+    "@opentelemetry/instrumentation-undici": "0.32.0",
+    "@opentelemetry/resources": "2.11.0",
+    "@opentelemetry/sdk-trace-base": "2.11.0",
+    "@opentelemetry/sdk-trace-node": "2.11.0",
+    "prom-client": "15.1.3"
+  }
+}

@@ -1,0 +1,26 @@
+# Part 32 — ShopFlow's checkout path on Kubernetes. Environment-specific parts live in overlays:
+#   images and tags, secrets, where the data stores are, replicas, the ingress class.
+#   kubectl kustomize infrastructure/k8s/overlays/lab | kubectl apply -f -
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: shopflow
+labels:
+  - pairs: { app.kubernetes.io/part-of: shopflow }
+    includeSelectors: false            # selectors stay as written (they are immutable on Deployments) …
+    includeTemplates: true             # … but pods carry the label: the data-store NetworkPolicy selects on it
+resources:
+  - namespace.yaml
+  - common-config.yaml
+  - data-stores.yaml
+  - network-policies.yaml
+  - api-gateway.yaml
+  - order-service.yaml
+  - inventory-service.yaml
+  - payment-service.yaml
+# Part 35.6 — feature flags: a ConfigMap WITHOUT a hash suffix, mounted as a directory. A flag change updates
+# the file in the running pods (kubelet sync, up to ~1 min) and the provider re-reads it: no rollout, no restart.
+# Overlays replace the file with their environment's percentages (behavior: replace). Checked: npm run check:flags
+configMapGenerator:
+  - name: feature-flags
+    files: [flags/feature-flags.json]
+    options: { disableNameSuffixHash: true }

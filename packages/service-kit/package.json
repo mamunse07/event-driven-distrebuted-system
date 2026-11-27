@@ -1,0 +1,24 @@
+{
+  "name": "@shopflow/service-kit",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Infrastructure-only building blocks shared by ShopFlow services",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@shopflow/observability": "*",
+    "jose": "^6.2.12",
+    "pino": "^10.4.0"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "express": "^5.2.1",
+    "supertest": "^7.3.1",
+    "vitest": "^5.0.3"
+  }
+}

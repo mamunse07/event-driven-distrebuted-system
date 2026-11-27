@@ -1,0 +1,82 @@
+# Part 32.3 / 32.7 — a StatefulSet: stable name (redis-ratelimit-0), stable storage (a PVC per ordinal that
+# survives the pod), ordered start/stop. Here: the gateway's rate-limit Redis (Part 22.3, noeviction).
+# Lab only — production uses ElastiCache (ADR-006, Part 34). The image is a lab stand-in for redis:7.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-ratelimit
+  namespace: shopflow
+  labels: { app.kubernetes.io/name: redis-ratelimit }
+spec:
+  clusterIP: None                       # headless: DNS gives the pod itself (redis-ratelimit-0.redis-ratelimit)
+  selector: { app.kubernetes.io/name: redis-ratelimit }
+  ports: [{ name: redis, port: 6379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-ratelimit
+  namespace: shopflow
+spec:
+  serviceName: redis-ratelimit
+  replicas: 1                           # one primary: two unreplicated Redis would split the counters
+  selector:
+    matchLabels: { app.kubernetes.io/name: redis-ratelimit }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: redis-ratelimit }
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100                  # `redis` in the image
+        runAsGroup: 101
+        fsGroup: 101                    # the volume is made writable for this group
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: redis
+          image: shopflow-lab/redis:7
+          imagePullPolicy: Never
+          args: ["--appendonly", "yes", "--dir", "/data", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--protected-mode", "no"]
+          ports: [{ name: redis, containerPort: 6379 }]
+          resources:
+            requests: { cpu: 50m, memory: 96Mi }
+            limits: { memory: 128Mi }
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: redis }
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:                 # one PVC per pod: data-redis-ratelimit-0, -1, …
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path    # k3s' provisioner: a directory on the node. Production: gp3 EBS (Part 34)
+        resources: { requests: { storage: 1Gi } }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: redis-ratelimit, namespace: shopflow }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: redis-ratelimit } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } } }]
+      ports: [{ port: 6379 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: api-gateway-to-redis, namespace: shopflow }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ podSelector: { matchLabels: { app.kubernetes.io/name: redis-ratelimit } } }]
+      ports: [{ port: 6379 }]

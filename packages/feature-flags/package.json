@@ -1,0 +1,21 @@
+{
+  "name": "@shopflow/feature-flags",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Feature flags for ShopFlow services: OpenFeature API, a file provider (ConfigMap), stable percentage rollouts (Part 35.6)",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@openfeature/core": "^1.12.0",
+    "@openfeature/server-sdk": "^1.23.0",
+    "@shopflow/observability": "*"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.3"
+  }
+}

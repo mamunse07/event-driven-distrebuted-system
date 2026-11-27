@@ -1,0 +1,46 @@
+# Part 37 — closing Part 34's gaps: verified TLS to RDS and ElastiCache.
+#   - rds-ca: the AWS RDS CA bundle. RDS certificates do not chain to a public root, so sslmode=verify-full needs
+#     it. The ConfigMap is NOT in Git: tools/ci/deploy.sh creates it from tools/ci/fetch-rds-ca.sh (checked PEM).
+#   - database-url (secret, written by the runbook): the RDS ENDPOINT name + sslmode=verify-full&sslrootcert=… —
+#     not postgres.production.shopflow.internal: the certificate names the endpoint (labs/part-37/tls-lab.sh)
+#   - Redis: rediss://:<AUTH token>@<primary endpoint>:6379 from the secret, never a plain value in a manifest
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: order-service-api }
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - { name: REDIS_URL, $patch: delete }
+            - { name: REDIS_URL_FILE, value: /run/secrets/shopflow/redis-url }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: order-service-worker }
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          env:
+            - { name: REDIS_URL, $patch: delete }
+            - { name: REDIS_URL_FILE, value: /run/secrets/shopflow/redis-url }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api-gateway }
+spec:
+  template:
+    spec:
+      containers:
+        - name: api-gateway
+          env:
+            - { name: RATE_LIMIT_REDIS_URL, $patch: delete }
+            - { name: RATE_LIMIT_REDIS_URL_FILE, value: /run/secrets/shopflow/rate-limit-redis-url }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets/shopflow, readOnly: true }
+      volumes:
+        - name: secrets
+          secret: { secretName: api-gateway, defaultMode: 0440 }

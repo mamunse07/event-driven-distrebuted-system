@@ -1,0 +1,21 @@
+{
+  "name": "@shopflow/contracts",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Message payload contracts (JSON Schema), compatibility checks, upcasters (Part 14); OpenAPI provider checks (Part 36)",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.3"
+  }
+}

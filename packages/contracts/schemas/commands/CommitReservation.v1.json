@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/CommitReservation.v1.json",
+  "title": "CommitReservation.v1",
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "skus": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "orderId",
+    "skus"
+  ],
+  "additionalProperties": true
+}

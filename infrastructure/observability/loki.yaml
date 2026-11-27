@@ -1,0 +1,34 @@
+# Part 29.2 — single-binary Loki for local development and the labs (filesystem storage, no auth).
+# Production: object storage (S3/GCS), multi-tenant auth in front, retention per tenant (compactor).
+auth_enabled: false
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: ${LOKI_DATA:-/tmp/loki}
+  storage:
+    filesystem:
+      chunks_directory: ${LOKI_DATA:-/tmp/loki}/chunks
+      rules_directory: ${LOKI_DATA:-/tmp/loki}/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+schema_config:
+  configs:
+    - from: 2024-01-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+limits_config:
+  # labels are an index: few and bounded (service, level, env) — never a trace id or an order id
+  max_label_names_per_series: 8
+  reject_old_samples: false
+  allow_structured_metadata: true
+analytics:
+  reporting_enabled: false

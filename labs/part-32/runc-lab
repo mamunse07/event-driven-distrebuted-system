@@ -1,0 +1,19 @@
+#!/usr/bin/python3 -I
+# Lab-only OCI runtime wrapper (Part 32): this VM lacks CAP_SYS_RESOURCE, so runc cannot LOWER
+# oom_score_adj (Kubernetes asks -998 for pod sandboxes, -997 for Guaranteed pods). Clamp to 0, then run runc.
+import json, os, sys
+args = sys.argv[1:]
+if any(a in ('create', 'run') for a in args):
+    bundle = None
+    for i, a in enumerate(args):
+        if a in ('--bundle', '-b') and i + 1 < len(args): bundle = args[i + 1]
+        elif a.startswith('--bundle='): bundle = a.split('=', 1)[1]
+    cfg = os.path.join(bundle or os.getcwd(), 'config.json')
+    try:
+        with open(cfg) as f: spec = json.load(f)
+        if spec.get('process', {}).get('oomScoreAdj', 0) < 0:
+            spec['process']['oomScoreAdj'] = 0
+            with open(cfg, 'w') as f: json.dump(spec, f)
+    except FileNotFoundError:
+        pass
+os.execv('/usr/bin/runc', ['runc'] + args)

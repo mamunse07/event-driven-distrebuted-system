@@ -1,0 +1,11 @@
+{
+  "name": "@shopflow/cache",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Redis for cache-like use only (Part 21, ADR-006): fail-open cache-aside with stampede protection, rate limiter",
+  "exports": { ".": "./src/index.js" },
+  "scripts": { "test": "vitest run" },
+  "dependencies": { "redis": "^5.12.1" },
+  "devDependencies": { "vitest": "^5.0.3", "express": "^5.2.1", "supertest": "^7.3.1" }
+}

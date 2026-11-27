@@ -1,0 +1,48 @@
+# Part 35.4–35.5 — deploy one release: staging, then production (approval + canary). Started by ci.yml's
+# release job for every new release, or by hand for a rollback: run this workflow with an OLDER release tag.
+#
+#   release-<sha7> (GitHub release, release.json) ──▶ staging ──▶ smoke ──▶ [approval] ──▶ production
+#                                                     │ failure: previous release        │ canary → analysis → roll out
+#                                                     ▼ redeployed                        ▼ failure: canary removed
+# One build, promoted: both environments get the SAME digests (tools/promote.js), signatures verified first.
+# The steps live once, in deploy-environment.yml (a reusable workflow), called per environment.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release tag (release-<sha7>) — an older one rolls back"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy                                # one at a time; a running one is never cancelled. GitHub keeps ONE
+                                               # waiting run per group: a third replaces the waiting one (fine —
+                                               # releases are cumulative, the newest one contains the others)
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    uses: ./.github/workflows/deploy-environment.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: staging
+      release: ${{ inputs.release }}
+      canary: false
+
+  production:
+    needs: staging
+    uses: ./.github/workflows/deploy-environment.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: production                  # required reviewers + only the main branch (repository settings)
+      release: ${{ inputs.release }}
+      canary: true

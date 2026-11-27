@@ -1,0 +1,11 @@
+{
+  "name": "@shopflow/resilience",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Resilient HTTP client, retry budget, deadline propagation and load shedding shared by ShopFlow services (extracted in Part 25)",
+  "exports": { ".": "./src/index.js" },
+  "scripts": { "test": "vitest run" },
+  "dependencies": { "opossum": "^10.0.0", "undici": "^8.11.2" },
+  "devDependencies": { "express": "^5.2.1", "supertest": "^7.3.1", "vitest": "^5.0.3" }
+}

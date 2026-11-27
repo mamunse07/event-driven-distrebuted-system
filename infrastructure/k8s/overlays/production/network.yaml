@@ -1,0 +1,11 @@
+# Production network differences (Part 34 VPC: public subnets 10.0.0.0/20, data subnets 10.0.32.0/20).
+# The data stores live in the VPC's data subnets; the base allows no egress to them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-data-stores, namespace: shopflow }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/part-of: shopflow } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ ipBlock: { cidr: 10.0.32.0/20 } }]
+      ports: [{ port: 5432 }, { port: 5671 }, { port: 9094 }, { port: 6379 }]   # Postgres, AMQPS, Kafka TLS, Redis

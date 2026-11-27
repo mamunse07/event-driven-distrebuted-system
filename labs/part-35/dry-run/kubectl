@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# stand-in for a cluster: records every call; answers the three reads deploy.sh makes
+echo "kubectl $*" | sed -E 's#/tmp/[^ ]*/##g' >> "$CALLS"
+case "$*" in
+  *"get deploy -o json"*) cat "$LIVE" ;;
+  *"get deploy -l"*) node -e 'for (const d of JSON.parse(require("fs").readFileSync(process.argv[1])).items) console.log("deployment.apps/"+d.metadata.name)' "$LIVE" ;;
+  *"jsonpath"*) d=$(echo "$*" | sed -E 's/.*get deploy ([^ ]+) .*/\1/'); node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1])).items.find(x=>x.metadata.name===process.argv[2]); process.stdout.write(d.spec.template.metadata.labels["app.kubernetes.io/name"])' "$LIVE" "$d" ;;
+  *"apply -f -"*) cat > /dev/null ;;
+esac
+exit 0

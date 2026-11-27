@@ -1,0 +1,120 @@
+# ShopFlow architecture catalog — the machine-readable source of truth.
+# Checked in CI by tools/check-architecture.js (an "architecture fitness function").
+version: 1
+
+policies:
+  maxSyncDependenciesPerService: 1          # business-to-business sync calls (Part 1.6)
+  topicNamePattern: '^[a-z]+\.[a-z-]+\.v[0-9]+$'   # <context>.<stream>.v<major>
+  # Payload contracts (Part 14, ADR-015): packages/contracts/schemas/<kind>/<Type>.v<major>.json
+  eventCompatibility: FULL_TRANSITIVE        # old consumers read new events AND new consumers replay old ones
+  commandCompatibility: BACKWARD_TRANSITIVE  # receiver owns the contract and deploys first
+
+teams: [platform, storefront, checkout, fulfilment]
+
+services:
+  api-gateway:
+    team: platform
+    context: Edge
+    database: null
+    processes: [api]
+    syncDependencies: [auth-service]         # JWKS (cached), not per request
+  auth-service:
+    team: platform
+    context: Identity & Access
+    database: { name: auth_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+  user-service:
+    team: storefront
+    context: Customer
+    database: { name: user_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+  product-service:
+    team: storefront
+    context: Catalog
+    database: { name: product_db, engine: mongodb }
+    processes: [api, worker]
+    syncDependencies: []
+  inventory-service:
+    team: fulfilment
+    context: Inventory
+    database: { name: inventory_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+  order-service:
+    team: checkout
+    context: Ordering
+    database: { name: order_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: [product-service]      # price lookup at checkout (GET /internal/prices, service token)
+    # auth-service: client-credentials token, cached 5 min — platform, like JWKS; not a business dependency (Part 23.5)
+  payment-service:
+    team: checkout
+    context: Payments
+    database: { name: payment_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+    externalDependencies: [payfast-psp]
+  notification-service:
+    team: checkout
+    context: Notification
+    database: { name: notification_db, engine: mongodb }
+    processes: [worker]
+    syncDependencies: []
+    externalDependencies: [email-sms-provider]
+  search-service:
+    team: storefront
+    context: Discovery
+    database: { name: search_db, engine: mongodb }
+    processes: [api, worker]
+    syncDependencies: []
+  reporting-service:
+    team: fulfilment
+    context: Analytics
+    database: { name: reporting_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+
+# Domain events → Kafka. One owner (producer) per event.
+events:
+  UserRegistered:      { owner: auth-service,    topic: auth.user-events.v1,             key: userId,    version: 1, pii: true, consumers: [user-service] }
+  UserRoleChanged:     { owner: auth-service,    topic: auth.user-events.v1,             key: userId,    version: 1, consumers: [], justification: 'security audit trail; future session revocation' }
+  ProductCreated:      { owner: product-service, topic: catalog.product-events.v1,       key: productId, version: 1, consumers: [search-service, inventory-service] }
+  ProductUpdated:      { owner: product-service, topic: catalog.product-events.v1,       key: productId, version: 1, consumers: [search-service, inventory-service] }
+  ProductPriceChanged: { owner: product-service, topic: catalog.product-events.v1,       key: productId, version: 1, consumers: [], justification: 'Part 40: search ignores it since Part 38.16 (ProductUpdated of the same version carries the price); kept only for a planned price-alert consumer — remove if none by 2027-06' }
+  ProductPublished:    { owner: product-service, topic: catalog.product-events.v1,       key: productId, version: 1, consumers: [search-service] }
+  OrderCreated:        { owner: order-service,   topic: ordering.order-events.v1,        key: orderId,   version: 1, consumers: [reporting-service] }
+  OrderConfirmed:      { owner: order-service,   topic: ordering.order-events.v1,        key: orderId,   version: 1, consumers: [reporting-service] }
+  OrderCancelled:      { owner: order-service,   topic: ordering.order-events.v1,        key: orderId,   version: 1, consumers: [reporting-service] }
+  InventoryReserved:   { owner: inventory-service, topic: inventory.reservation-events.v1, key: orderId, version: 1, consumers: [order-service] }
+  InventoryReservationFailed: { owner: inventory-service, topic: inventory.reservation-events.v1, key: orderId, version: 1, consumers: [order-service] }
+  InventoryReleased:   { owner: inventory-service, topic: inventory.reservation-events.v1, key: orderId, version: 1, consumers: [order-service] }
+  StockLevelChanged:   { owner: inventory-service, topic: inventory.stock-events.v1,     key: sku,       version: 1, consumers: [search-service] }
+  PaymentInitiated:    { owner: payment-service, topic: payments.payment-events.v1,      key: orderId,   version: 1, consumers: [], justification: 'Part 40: reporting was listed but never subscribed to payments; the payment audit trail lives in payment_db — candidate for removal' }
+  PaymentSucceeded:    { owner: payment-service, topic: payments.payment-events.v1,      key: orderId,   version: 1, consumers: [order-service] }
+  PaymentFailed:       { owner: payment-service, topic: payments.payment-events.v1,      key: orderId,   version: 1, consumers: [order-service] }
+  PaymentRefunded:     { owner: payment-service, topic: payments.payment-events.v1,      key: orderId,   version: 1, consumers: [order-service] }
+  NotificationSent:    { owner: notification-service, topic: notification.delivery-events.v1, key: notificationId, version: 1, consumers: [], justification: 'delivery audit for customer support' }
+  NotificationFailed:  { owner: notification-service, topic: notification.delivery-events.v1, key: notificationId, version: 1, consumers: [], justification: 'delivery audit for customer support' }
+
+# Kafka topics (Part 11). Owned by the single producer of their events (R5).
+# partitions = the max consumer parallelism (Part 4.7), NOT throughput (0.71 MB/s total).
+# retention: Kafka is a replay buffer, not the system of record (Part 11.6).
+topics:
+  auth.user-events.v1:             { partitions: 3,  replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 7,  pii: true }
+  catalog.product-events.v1:       { partitions: 6,  replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  ordering.order-events.v1:        { partitions: 12, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  inventory.reservation-events.v1: { partitions: 12, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 7 }
+  inventory.stock-events.v1:       { partitions: 12, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 7 }
+  payments.payment-events.v1:      { partitions: 12, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  notification.delivery-events.v1: { partitions: 3,  replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 7 }
+
+# Commands / tasks → RabbitMQ. The RECEIVER owns the contract and the queue.
+commands:
+  ReserveInventory:      { receiver: inventory-service, senders: [order-service], exchange: shopflow.commands, routingKeys: [inventory.reserve], queues: [inventory-service.reserve] }
+  ReleaseInventory:      { receiver: inventory-service, senders: [order-service], exchange: shopflow.commands, routingKeys: [inventory.release], queues: [inventory-service.release] }
+  CommitReservation:     { receiver: inventory-service, senders: [order-service], exchange: shopflow.commands, routingKeys: [inventory.commit],  queues: [inventory-service.commit] }
+  ProcessPayment:        { receiver: payment-service,   senders: [order-service], exchange: shopflow.commands, routingKeys: [payment.process],   queues: [payment-service.process] }
+  RefundPayment:         { receiver: payment-service,   senders: [order-service], exchange: shopflow.commands, routingKeys: [payment.refund],    queues: [payment-service.refund] }
+  NotificationRequested: { receiver: notification-service, senders: [order-service], exchange: shopflow.notifications, routingKeys: ['notification.email.*', 'notification.sms.*'], queues: [notification-service.email, notification-service.sms] }

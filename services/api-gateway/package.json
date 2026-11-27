@@ -1,0 +1,29 @@
+{
+  "name": "@shopflow/api-gateway",
+  "version": "0.38.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --import @shopflow/observability/register src/api.js",
+    "dev": "node --import @shopflow/observability/register --env-file=.env --watch src/api.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shopflow/cache": "1.2.0",
+    "@shopflow/observability": "*",
+    "@shopflow/resilience": "1.1.0",
+    "@shopflow/service-kit": "1.1.0",
+    "express": "^5.2.1",
+    "helmet": "^8.3.0",
+    "http-proxy-middleware": "^4.2.0",
+    "jose": "^6.2.12",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.1",
+    "vitest": "^5.0.3"
+  }
+}

@@ -1,0 +1,178 @@
+openapi: 3.1.0
+info:
+  title: ShopFlow order-service API
+  version: 1.0.0
+servers:
+  - url: https://api.shopflow.example/api/v1
+security:
+  - bearerAuth: []
+paths:
+  /orders:
+    post:
+      summary: Place an order (asynchronous checkout)
+      operationId: placeOrder
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Client-generated UUID. Same key + same body within 24 hours → the same order (202, header
+            idempotent-replayed: true, current order state), never a second one. Same key + different body → 409.
+            After 24 hours the key expires and may be reused for a new order (Part 18, ADR-018).
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PlaceOrderRequest' }
+      responses:
+        '202':
+          description: Accepted. The order is PENDING; poll the Location URL for the final state.
+          headers:
+            Location: { schema: { type: string }, description: 'URL of the order, e.g. /orders/ord_01J9ZK3Q7V' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '409': { description: Same Idempotency-Key reused with a different body, content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } } }
+        '422': { $ref: '#/components/responses/Problem' }
+        '429':
+          description: "More than CHECKOUT_RATE_LIMIT checkouts (default 10) by this customer in the window (default 10 min). Retry after `Retry-After` seconds with the SAME Idempotency-Key (Part 21.4)."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '503': { $ref: '#/components/responses/Problem' }
+    get:
+      summary: List my orders (newest first)
+      operationId: listMyOrders
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: A page of orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/Order' } }
+                  nextCursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Problem' }
+  /orders/{orderId}:
+    get:
+      summary: Get one of my orders
+      operationId: getOrder
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /orders/{orderId}/timeline:
+    get:
+      summary: History of one of my orders (Part 19.4; added to this contract in Part 21 — erratum)
+      description: Synchronous read model, written in the same transaction as every status change. Orders placed before Part 19 have one entry.
+      operationId: getOrderTimeline
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Entries oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orderId, status, entries]
+                properties:
+                  orderId: { type: string }
+                  status: { type: string }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      required: [status, at]
+                      properties:
+                        status: { type: string, description: 'order status, or REFUND_REQUESTED / REFUNDED' }
+                        reason: { type: [string, 'null'] }
+                        at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Problem:
+      description: RFC 9457 problem details
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    PlaceOrderRequest:
+      type: object
+      additionalProperties: false
+      required: [currency, items, shippingAddress, paymentToken]
+      properties:
+        currency: { type: string, pattern: '^[A-Z]{3}$', example: EUR }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [sku, quantity]
+            properties:
+              sku: { type: string, example: TSHIRT-RED-M }
+              quantity: { type: integer, minimum: 1, maximum: 100 }
+        expectedTotalAmount:
+          type: integer
+          description: Total (minor units) the customer saw. If the current total differs, the order is rejected (422 PRICE_CHANGED).
+        shippingAddress: { $ref: '#/components/schemas/Address' }
+        paymentToken:
+          type: string
+          description: Single-use token from the PSP's hosted card fields. Card data never reaches ShopFlow.
+    Address:
+      type: object
+      required: [recipientName, line1, postalCode, city, countryCode]
+      properties:
+        recipientName: { type: string }
+        line1: { type: string }
+        line2: { type: string }
+        postalCode: { type: string }
+        city: { type: string }
+        countryCode: { type: string, pattern: '^[A-Z]{2}$' }
+    Order:
+      type: object
+      required: [id, status, currency, totalAmount, lines, createdAt]
+      properties:
+        id: { type: string, example: ord_01J9ZK3Q7V }
+        status: { type: string, enum: [PENDING, AWAITING_PAYMENT, CONFIRMED, CANCELLING, CANCELLED] }
+        currency: { type: string }
+        totalAmount: { type: integer, description: Minor units (cents) }
+        cancellationReason: { type: [string, 'null'] }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [sku, productName, unitPrice, quantity]
+            properties:
+              sku: { type: string }
+              productName: { type: string }
+              unitPrice: { type: integer }
+              quantity: { type: integer }
+        createdAt: { type: string, format: date-time }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }

@@ -1,0 +1,8 @@
+# Part 31.1 lab — the Dockerfile most tutorials start with. DO NOT USE. image-lab.js compares it with ../../Dockerfile.
+FROM shopflow-lab/node:24-slim-build
+WORKDIR /app
+COPY . .
+RUN npm install
+WORKDIR /app/services/order-service
+EXPOSE 3000
+CMD npm run start:api

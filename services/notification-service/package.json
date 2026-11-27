@@ -1,0 +1,25 @@
+{
+  "name": "@shopflow/notification-service",
+  "version": "0.32.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start:worker": "node --import @shopflow/observability/register src/worker.js",
+    "dev:worker": "node --import @shopflow/observability/register --env-file=.env --watch src/worker.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shopflow/messaging": "1.2.0",
+    "@shopflow/observability": "*",
+    "@shopflow/service-kit": "1.1.0",
+    "amqplib": "^2.2.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@onify/fake-amqplib": "^3.7.0",
+    "vitest": "^5.0.3"
+  }
+}

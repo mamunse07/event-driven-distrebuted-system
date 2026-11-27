@@ -1,0 +1,7 @@
+# Lab stand-in for the envoyproxy/envoy image (Docker Hub is not reachable from the lab): the official
+# v1.36.2 release binary (sha256 checked against the signed checksums.txt.asc) on the lab base image.
+# Run as uid 101 like the upstream image; no shell needed at runtime.
+FROM shopflow-lab/noble:minbase
+COPY envoy /usr/local/bin/envoy
+USER 101:101
+ENTRYPOINT ["/usr/local/bin/envoy"]

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/PaymentSucceeded.v1.json",
+  "title": "PaymentSucceeded.v1",
+  "type": "object",
+  "properties": {
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "providerRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  },
+  "required": [
+    "paymentId",
+    "orderId",
+    "amount",
+    "currency",
+    "providerRef"
+  ],
+  "additionalProperties": true
+}

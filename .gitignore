@@ -1,0 +1,13 @@
+node_modules/
+.env
+infrastructure/docker/secrets/
+infrastructure/k8s/overlays/lab/secrets/
+# Part 34 — Terraform/OpenTofu: providers, local state, plans never go into Git (.terraform.lock.hcl does)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+plan.bin
+crash.log
+infrastructure/terraform/modules/*/.terraform.lock.hcl
+dump.rdb

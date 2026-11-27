@@ -1,0 +1,146 @@
+# Part 37.1 — ShopFlow's recovery objectives, per store and per failure. Checked by tools/check-dr.js (CI):
+# every database of docs/architecture/catalog.yaml is here; every claim names its mechanism, its runbook and its
+# evidence (docs/dr/drills.json); a claim the mechanism cannot meet, or evidence older than the tier allows, fails.
+#
+#   RPO  how much data may be lost (time before the failure whose writes are gone)
+#   RTO  how long until the service works again (from the decision to recover)
+#   scenarios: az      — one availability zone (or one instance/broker) gone
+#              corrupt — data destroyed by software or a person (a bad migration, DELETE without WHERE)
+#              region  — eu-central-1 unusable; recovery in eu-west-1 (ADR-034: backup-and-restore, not standby)
+#   evidence: drill ids in drills.json. A lab drill proves the MECHANISM; only a staging/production drill
+#             proves the TIME. "none" = never drilled (reported, not hidden).
+version: 1
+
+tiers:
+  # money and stock: a lost write is a customer charged without an order, or stock sold twice
+  tier-1: { max_drill_age_days: 90 }
+  # accounts, catalogue: losing a day is bad, survivable
+  tier-2: { max_drill_age_days: 180 }
+  # rebuildable from other stores, or caches
+  tier-3: { max_drill_age_days: 365 }
+
+backup_interval_hours: 24          # AWS Backup daily copy (modules/backup); the region RPO cannot be smaller
+pitr_window_days: 14               # RDS automated backups (modules/data-stores backup_retention_days)
+
+stores:
+  - id: order_db
+    service: order-service
+    engine: postgresql
+    tier: tier-1
+    scenarios:
+      az:      { rpo: 0s,  rto: 5m,  mechanism: multi-az-sync,  runbook: dr-az-loss,          evidence: [part27-failover] }
+      corrupt: { rpo: 5m,  rto: 2h,  mechanism: pitr,           runbook: dr-restore-service-db, evidence: [part27-pitr, part37-restore-service] }
+      region:  { rpo: 24h, rto: 24h, mechanism: backup-copy,    runbook: dr-region-loss,      evidence: none }
+    notes: >-
+      After a restore to T: orders placed after T are rebuilt from OrderCreated (Kafka, 30 days) WITHOUT the shipping
+      address (PII is not in events); their idempotency keys are gone (tools/dr/reconcile-orders.js).
+
+  - id: payment_db
+    service: payment-service
+    engine: postgresql
+    tier: tier-1
+    scenarios:
+      az:      { rpo: 0s,  rto: 5m,  mechanism: multi-az-sync, runbook: dr-az-loss,            evidence: [part27-failover] }
+      corrupt: { rpo: 5m,  rto: 2h,  mechanism: pitr,          runbook: dr-restore-service-db, evidence: [part27-pitr] }
+      region:  { rpo: 24h, rto: 24h, mechanism: backup-copy,   runbook: dr-region-loss,        evidence: none }
+    notes: >-
+      The PSP is the second source of truth for money: after a restore, reconciliation with the PSP (Part 18.3) finds
+      captures the restored database does not know.
+
+  - id: inventory_db
+    service: inventory-service
+    engine: postgresql
+    tier: tier-1
+    scenarios:
+      az:      { rpo: 0s,  rto: 5m,  mechanism: multi-az-sync, runbook: dr-az-loss,            evidence: [part27-failover] }
+      corrupt: { rpo: 5m,  rto: 2h,  mechanism: pitr,          runbook: dr-restore-service-db, evidence: [part27-pitr] }
+      region:  { rpo: 24h, rto: 24h, mechanism: backup-copy,   runbook: dr-region-loss,        evidence: none }
+
+  - id: auth_db
+    service: auth-service
+    engine: postgresql
+    tier: tier-2
+    scenarios:
+      az:      { rpo: 5m,  rto: 10m, mechanism: multi-az-async, runbook: dr-az-loss,            evidence: none }
+      corrupt: { rpo: 5m,  rto: 4h,  mechanism: pitr,           runbook: dr-restore-service-db, evidence: none }
+      region:  { rpo: 24h, rto: 24h, mechanism: backup-copy,    runbook: dr-region-loss,        evidence: none }
+    notes: refresh tokens issued after T are invalid after a restore — customers log in again (acceptable).
+
+  - id: user_db
+    service: user-service
+    engine: postgresql
+    tier: tier-2
+    scenarios:
+      az:      { rpo: 5m,  rto: 10m, mechanism: multi-az-async, runbook: dr-az-loss,            evidence: none }
+      corrupt: { rpo: 5m,  rto: 4h,  mechanism: pitr,           runbook: dr-restore-service-db, evidence: none }
+      region:  { rpo: 24h, rto: 24h, mechanism: backup-copy,    runbook: dr-region-loss,        evidence: none }
+
+  - id: reporting_db
+    service: reporting-service
+    engine: postgresql
+    tier: tier-3
+    scenarios:
+      az:      { rpo: 5m,  rto: 30m, mechanism: multi-az-async, runbook: dr-az-loss,     evidence: none }
+      corrupt: { rpo: 24h, rto: 8h,  mechanism: pitr,           runbook: dr-restore-service-db, evidence: none }
+      region:  { rpo: 24h, rto: 72h, mechanism: backup-copy,    runbook: dr-region-loss, evidence: none }
+    notes: a replay of Kafka rebuilds only the last 30 days (topic retention) — older history needs the backup.
+
+  - id: product_db
+    service: product-service
+    engine: mongodb
+    tier: tier-2
+    scenarios:
+      az:      { rpo: 0s,  rto: 5m,  mechanism: replica-set-majority, runbook: dr-az-loss,            evidence: none }
+      corrupt: { rpo: 1h,  rto: 4h,  mechanism: atlas-backup,          runbook: dr-restore-service-db, evidence: none }
+      region:  { rpo: 24h, rto: 24h, mechanism: atlas-backup,          runbook: dr-region-loss,        evidence: none }
+    notes: MongoDB Atlas is not in Terraform yet (Part 34 gap); the claims are Atlas's continuous backup.
+
+  - id: search_db
+    service: search-service
+    engine: mongodb
+    tier: tier-3
+    scenarios:
+      az:      { rpo: 0s,     rto: 5m,  mechanism: replica-set-majority, runbook: dr-az-loss,     evidence: none }
+      corrupt: { rpo: 0s,     rto: 2h,  mechanism: rebuild,              runbook: dr-rebuild-read-model, evidence: none }
+      region:  { rpo: 0s,     rto: 24h, mechanism: rebuild,              runbook: dr-rebuild-read-model, evidence: none }
+    notes: a read model (Part 19) — rebuilt from product-service and inventory-service, never restored.
+
+  - id: notification_db
+    service: notification-service
+    engine: mongodb
+    tier: tier-3
+    scenarios:
+      az:      { rpo: 0s, rto: 30m, mechanism: replica-set-majority, runbook: dr-az-loss, evidence: none }
+      corrupt: { rpo: lost, rto: 1h, mechanism: none, runbook: dr-restore-service-db, evidence: none }
+      region:  { rpo: lost, rto: 24h, mechanism: none, runbook: dr-region-loss, evidence: none }
+    notes: the sent-notification log; losing it means a few duplicate e-mails at worst (accepted, ADR-034).
+
+  - id: kafka
+    service: platform
+    engine: kafka
+    tier: tier-1
+    scenarios:
+      az:     { rpo: 0s, rto: 1m, mechanism: kafka-rf3-isr2, runbook: dr-kafka-broker-loss, evidence: [part37-kafka-broker-loss] }
+      region: { rpo: lost, rto: 24h, mechanism: none, runbook: dr-region-loss, evidence: none }
+    notes: >-
+      Events are not backed up: their sources are (outboxes keep 7 days of published rows, the databases the state).
+      In a new region topics start empty; read models are rebuilt; integration events older than the outbox window
+      are not re-sent.
+
+  - id: rabbitmq
+    service: platform
+    engine: rabbitmq
+    tier: tier-1
+    scenarios:
+      az:     { rpo: 0s, rto: 1m, mechanism: quorum-queues, runbook: dr-az-loss, evidence: none }
+      region: { rpo: lost, rto: 24h, mechanism: none, runbook: dr-region-loss, evidence: none }
+    notes: commands in flight are lost with the region; sagas re-send them on their timeouts (Part 16).
+
+  - id: redis
+    service: platform
+    engine: redis
+    tier: tier-3
+    scenarios:
+      az:     { rpo: lost, rto: 0s, mechanism: cache-fail-open, runbook: dr-az-loss, evidence: [part38-redis-outage] }
+      region: { rpo: lost, rto: 0s, mechanism: cache-fail-open, runbook: dr-region-loss, evidence: none }
+    notes: a cache and rate limits (ADR-006) — every caller already works without it.

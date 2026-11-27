@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/PaymentFailed.v1.json",
+  "title": "PaymentFailed.v1",
+  "type": "object",
+  "properties": {
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "reason": {
+      "enum": [
+        "INSUFFICIENT_FUNDS",
+        "CARD_EXPIRED",
+        "CARD_DECLINED",
+        "PROVIDER_ERROR"
+      ]
+    },
+    "retryable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "paymentId",
+    "orderId",
+    "reason",
+    "retryable"
+  ],
+  "additionalProperties": true
+}

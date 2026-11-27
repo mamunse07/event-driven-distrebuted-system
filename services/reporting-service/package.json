@@ -1,0 +1,28 @@
+{
+  "name": "@shopflow/reporting-service",
+  "version": "0.38.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start:worker": "node --import @shopflow/observability/register src/worker.js",
+    "dev:worker": "node --import @shopflow/observability/register --env-file=.env --watch src/worker.js",
+    "migrate": "node --env-file=.env src/adapters/persistence/migrate.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shopflow/contracts": "1.2.0",
+    "@shopflow/messaging": "1.2.0",
+    "@shopflow/observability": "*",
+    "@shopflow/postgres": "1.1.0",
+    "@shopflow/service-kit": "1.1.0",
+    "pg": "^8.23.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@pact-foundation/pact": "^17.1.4",
+    "vitest": "^5.0.3"
+  }
+}

@@ -1,0 +1,55 @@
+# Part 30 — ShopFlow's Service Level Objectives. The SOURCE: `npm run slo:rules` generates
+# slo-rules.yml (recording + burn-rate alert rules) from this file; CI checks they match (`--check`).
+#
+# Each SLO: an SLI as good events / valid events (two PromQL expressions over counters), an objective,
+# a 28-day rolling window. Error budget = (1 - objective) × valid events in 28 days.
+# `or vector(0)`: a counter that has never been incremented has NO series — without it, "no 5xx yet" or
+# "no order completed since the worker started" would make the SLI disappear instead of being 0 or 100 % bad.
+# `le=~"60|60.0"`: Prometheus 3 normalises bucket bounds at scrape ("60" → "60.0"); an exact `le="60"` matches
+# nothing there — the first lab run had a latency SLI with no data and a completion SLI at 100 % bad.
+window: 28d
+slos:
+  - name: checkout-availability
+    journey: "A customer places an order"
+    sli: "checkout requests at the edge that did not fail on our side (not 5xx)"
+    objective: 0.999
+    owner: checkout
+    valid: sum(rate(gateway_request_duration_seconds_count{route="orders.checkout"}[{{window}}]))
+    bad: (sum(rate(gateway_request_duration_seconds_count{route="orders.checkout",status_class="5xx"}[{{window}}])) or vector(0))
+
+  - name: checkout-latency
+    journey: "A customer places an order"
+    sli: "checkout requests at the edge answered within 1 s"
+    objective: 0.99
+    owner: checkout
+    valid: sum(rate(gateway_request_duration_seconds_count{route="orders.checkout"}[{{window}}]))
+    bad: >-
+      sum(rate(gateway_request_duration_seconds_count{route="orders.checkout"}[{{window}}]))
+      - sum(rate(gateway_request_duration_seconds_bucket{route="orders.checkout",le=~"1|1.0"}[{{window}}]))
+
+  - name: checkout-completion
+    journey: "An accepted order is decided (confirmed, or refused for a customer reason)"
+    sli: "accepted orders that reach a final state within 60 s, not cancelled by our own timeouts"
+    objective: 0.995
+    owner: checkout
+    valid: sum(rate(checkout_orders_placed_total[{{window}}]))
+    bad: >-
+      sum(rate(checkout_orders_placed_total[{{window}}]))
+      - (sum(rate(checkout_completion_seconds_bucket{le=~"60|60.0",outcome!="cancelled_by_system"}[{{window}}])) or vector(0))
+
+  - name: catalog-availability
+    journey: "A customer browses and searches products"
+    sli: "product and search requests at the edge that did not fail on our side"
+    objective: 0.999
+    owner: catalog
+    valid: sum(rate(gateway_request_duration_seconds_count{route=~"products.read|search"}[{{window}}]))
+    bad: (sum(rate(gateway_request_duration_seconds_count{route=~"products.read|search",status_class="5xx"}[{{window}}])) or vector(0))
+
+# Multi-window, multi-burn-rate alerts (Google SRE Workbook, ch. 5). Burn rate 1 = the budget lasts
+# exactly the 28 days. Both windows must burn: the long one proves it matters, the short one that it
+# is still happening (so the alert resolves soon after the fix).
+alerts:
+  - { severity: page,   burn: 14.4, long: 1h, short: 5m,  for: 2m }    # 2 % of the budget in 1 h
+  - { severity: page,   burn: 6,    long: 6h, short: 30m, for: 15m }   # 5 % in 6 h
+  - { severity: ticket, burn: 3,    long: 1d, short: 2h,  for: 1h }    # 10 % in 1 d
+  - { severity: ticket, burn: 1,    long: 3d, short: 6h,  for: 3h }    # 10 % in 3 d

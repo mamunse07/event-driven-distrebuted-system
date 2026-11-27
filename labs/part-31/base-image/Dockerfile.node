@@ -1,0 +1,17 @@
+# Lab stand-in for the official node image (see build-local-base.sh). Not used outside the lab.
+FROM shopflow-lab/noble:minbase AS runtime
+COPY node/bin/node /usr/local/bin/node
+# bind-mount, not COPY: a COPY + rm leaves the tarball in a layer forever
+RUN --mount=type=bind,source=npm.tgz,target=/tmp/npm.tgz \
+    mkdir -p /usr/local/lib/node_modules/npm \
+ && tar -xzf /tmp/npm.tgz -C /usr/local/lib/node_modules/npm --strip-components=1 \
+ && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && groupadd --gid 1000 node && useradd --uid 1000 --gid node --shell /bin/bash --create-home node \
+ && node --version && npm --version
+ENV NODE_VERSION=24.21.0
+CMD ["node"]
+
+FROM runtime AS build
+COPY lab-proxy-ca.crt /usr/local/share/ca-certificates/lab-proxy-ca.crt
+ENV NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/lab-proxy-ca.crt

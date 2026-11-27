@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eventpass/events/TicketScanned.v1",
+  "title": "TicketScanned v1 (Appendix C reference — fields to be designed by the submission)",
+  "type": "object",
+  "required": ["ticketId"],
+  "properties": { "ticketId": { "type": "string" } }
+}

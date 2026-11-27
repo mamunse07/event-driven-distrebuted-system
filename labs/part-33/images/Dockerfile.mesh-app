@@ -1,0 +1,9 @@
+# Part 33 lab — one small image for the lab's app containers: the product-service stand-in (product-fake.js),
+# the caller (drive.js on order-service's @shopflow/resilience client) and tls-probe.js.
+# Context is assembled by build-images.sh (the repo's .dockerignore excludes labs/ and node_modules/).
+FROM shopflow-lab/node:24-slim
+WORKDIR /app
+COPY node_modules/ ./node_modules/
+COPY app/ ./
+USER node
+ENTRYPOINT ["node"]

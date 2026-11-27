@@ -1,0 +1,63 @@
+# Part 32 — production overlay (EKS, Part 34). NOT applied in this book's lab; validated with
+# `kubectl kustomize` and a server-side dry run against the lab cluster.
+#   - images from the registry (Part 35 replaces tags with digests: newTag → digest)
+#   - data stores are managed services, reached through private DNS names (Route 53 private zone, Part 34)
+#   - Secrets order-service / inventory-service / payment-service are created by the External Secrets Operator
+#     from AWS Secrets Manager with the SAME keys as the lab's secretGenerator (external-secrets.yaml) — never in Git
+#   - names and CIDRs here are a contract with infrastructure/terraform (tested: modules/environment/tests)
+#   - the AWS Load Balancer Controller provisions the ALB from the Ingress
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - network.yaml
+  - external-secrets.yaml          # Part 34: Secrets from AWS Secrets Manager
+images:
+  - { name: shopflow/api-gateway, newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/api-gateway, newTag: "0.38.0" }
+  - { name: shopflow/order-service, newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/order-service, newTag: "0.38.0" }
+  - { name: shopflow/inventory-service, newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/inventory-service, newTag: "0.38.0" }
+  - { name: shopflow/payment-service, newName: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/payment-service, newTag: "0.38.0" }
+replicas:
+  - { name: api-gateway, count: 3 }                 # one per availability zone; the HPA scales from here
+  - { name: order-service-api, count: 3 }
+patches:
+  - path: data-stores.yaml
+  - path: tls.yaml                   # Part 37: rediss:// from secrets
+  # Part 37: the RDS CA bundle in every pod that talks to PostgreSQL (APIs, workers, migration Jobs)
+  - target: { kind: Deployment, labelSelector: "app.kubernetes.io/name in (order-service,inventory-service,payment-service)" }
+    patch: &rdsca |-
+      - { op: add, path: /spec/template/spec/volumes/-, value: { name: rds-ca, configMap: { name: rds-ca } } }
+      - { op: add, path: /spec/template/spec/containers/0/volumeMounts/-, value: { name: rds-ca, mountPath: /etc/shopflow/rds-ca, readOnly: true } }
+  - target: { kind: Job, labelSelector: "app.kubernetes.io/name in (order-service,inventory-service,payment-service)" }
+    patch: *rdsca
+  # Part 34: MSK — all three brokers by their stable names (Route 53 private zone), TLS listener
+  - target: { kind: ConfigMap, name: shopflow-common }
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_BROKERS
+        value: kafka-1.production.shopflow.internal:9094,kafka-2.production.shopflow.internal:9094,kafka-3.production.shopflow.internal:9094
+      - { op: add, path: /data/KAFKA_TLS, value: "true" }
+  - target: { kind: NetworkPolicy, name: api-gateway-ingress }   # the ALB (target-type ip) connects from the public subnets
+    patch: |-
+      - op: replace
+        path: /spec/ingress
+        value: [{ from: [{ ipBlock: { cidr: 10.0.0.0/20 } }], ports: [{ port: 8080 }] }]
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: |-
+      - { op: replace, path: /spec/minReplicas, value: 3 }
+  - target: { kind: Ingress, name: shopflow }
+    patch: |-
+      - { op: replace, path: /spec/ingressClassName, value: alb }
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/scheme: internet-facing
+          alb.ingress.kubernetes.io/target-type: ip                     # the ALB sends to pod IPs directly
+          alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+          alb.ingress.kubernetes.io/healthcheck-path: /health/ready
+          alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=20
+configMapGenerator:   # Part 35.6: this environment's flag values (10 % for checkout.require-expected-total)
+  - name: feature-flags
+    behavior: replace
+    files: [flags/feature-flags.json]
+    options: { disableNameSuffixHash: true }

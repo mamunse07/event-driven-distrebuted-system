@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shopflow.example/schemas/command-envelope.v1.json",
+  "title": "ShopFlow command envelope v1",
+  "type": "object",
+  "required": ["messageId", "messageType", "messageVersion", "correlationId", "payload"],
+  "properties": {
+    "messageId": { "type": "string", "format": "uuid" },
+    "messageType": { "type": "string", "pattern": "^[A-Z][A-Za-z0-9]+$" },
+    "messageVersion": { "type": "integer", "minimum": 1 },
+    "sentAt": { "type": "string", "format": "date-time" },
+    "sender": { "type": "string", "pattern": "^[a-z][a-z-]+$" },
+    "replyTo": { "type": "string" },
+    "correlationId": { "type": "string", "minLength": 1 },
+    "causationId": { "type": "string", "minLength": 1 },
+    "traceparent": { "type": "string", "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$" },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,123 @@
+# Part 32.1 — the edge. Ingress (Traefik in the lab, an AWS ALB in production — Part 34) → Service → pods.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: api-gateway }
+automountServiceAccountToken: false          # 32.6: it never talks to the Kubernetes API
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  labels: { app.kubernetes.io/name: api-gateway, app.kubernetes.io/component: api }
+spec:
+  replicas: 2                                # the HPA owns this number once it exists (32.4)
+  revisionHistoryLimit: 5                    # `kubectl rollout undo` targets (32.8)
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }   # never below the current capacity during a rollout
+  selector:
+    matchLabels: { app.kubernetes.io/name: api-gateway }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: api-gateway, app.kubernetes.io/component: api, track: stable }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      serviceAccountName: api-gateway
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30      # > SHUTDOWN_TIMEOUT_MS (25 s) — Part 31.6
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:             # spread replicas over zones (one zone in the lab: no effect)
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app.kubernetes.io/name: api-gateway } }
+      containers:
+        - name: api-gateway
+          image: shopflow/api-gateway
+          args: ["src/api.js"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 9464 }
+          envFrom: [{ configMapRef: { name: shopflow-common } }]
+          env:
+            - { name: PORT, value: "8080" }
+            - { name: TRUST_PROXY_HOPS, value: "1" }          # the ingress controller
+            - { name: AUTH_SERVICE_URL, value: "http://auth-service:3001" }
+            - { name: PRODUCT_SERVICE_URL, value: "http://product-service:3002" }
+            - { name: SEARCH_SERVICE_URL, value: "http://search-service-api:3009" }
+            - { name: ORDER_SERVICE_URL, value: "http://order-service-api:3000" }
+            - { name: INVENTORY_SERVICE_URL, value: "http://inventory-service-api:3004" }
+            - { name: PAYMENT_SERVICE_URL, value: "http://payment-service-api:3006" }
+            - { name: RATE_LIMIT_REDIS_URL, value: "redis://redis-ratelimit:6379" }
+            - { name: GATEWAY_INSTANCES, value: "2" }          # fallback share if Redis is down (Part 22.3)
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }                         # no CPU limit: throttling (31.4); CPU is shared fairly by requests
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30                              # up to 60 s to start; liveness waits for it
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes:
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway
+  labels: { app.kubernetes.io/name: api-gateway }
+spec:
+  selector: { app.kubernetes.io/name: api-gateway }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shopflow
+spec:
+  ingressClassName: traefik                  # production overlay: alb (AWS Load Balancer Controller, Part 34)
+  rules:
+    - http:
+        paths:
+          - { path: /, pathType: Prefix, backend: { service: { name: api-gateway, port: { name: http } } } }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: api-gateway }
+spec:
+  maxUnavailable: 1                          # a node drain takes at most one gateway at a time (32.5)
+  selector:
+    matchLabels: { app.kubernetes.io/name: api-gateway }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: api-gateway }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: api-gateway }
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+  behavior:
+    scaleDown: { stabilizationWindowSeconds: 300 }   # do not flap after a burst

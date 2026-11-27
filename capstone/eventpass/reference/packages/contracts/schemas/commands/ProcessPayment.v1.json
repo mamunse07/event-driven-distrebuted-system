@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "eventpass/commands/ProcessPayment.v1",
+  "title": "ProcessPayment v1 (Appendix C reference)",
+  "type": "object",
+  "required": ["orderId", "idempotencyKey"],
+  "properties": { "orderId": { "type": "string" }, "idempotencyKey": { "type": "string" } }
+}

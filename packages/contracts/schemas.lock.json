@@ -1,0 +1,1292 @@
+{
+  "InventoryReleased@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "1a54398f8e9f57cd2981270bc84b2debc3db13704fcfa18ff09c219b002615c2",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/InventoryReleased.v1.json",
+          "title": "InventoryReleased.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "skus": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          },
+          "required": [
+            "orderId",
+            "skus"
+          ],
+          "additionalProperties": true
+        }
+      },
+      {
+        "revision": 2,
+        "sha256": "ba84254a406b3a121d0048538166071ae2102d0f0faf6eeed8ecd0919084a45a",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/InventoryReleased.v1.json",
+          "title": "InventoryReleased.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "skus": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 50,
+              "description": "Why stock was released. Known values: COMPENSATION (saga sent ReleaseInventory), RESERVATION_EXPIRED (TTL sweeper, Part 16.5). Open set: readers must accept unknown values (Part 14.2)."
+            }
+          },
+          "required": [
+            "orderId",
+            "skus"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "InventoryReservationFailed@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "6fab70385d61a73a1305f36dd5cde399ca09f9518b629a68037677395a19b92d",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/InventoryReservationFailed.v1.json",
+          "title": "InventoryReservationFailed.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "reason": {
+              "type": "string"
+            },
+            "shortages": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "requested": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "available": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "sku",
+                  "requested",
+                  "available"
+                ],
+                "additionalProperties": true
+              }
+            }
+          },
+          "required": [
+            "orderId",
+            "reason",
+            "shortages"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "InventoryReserved@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "f47df9232330d2040837d2e68af60d6dc21ac7140e22dd6c2d05d873772773e9",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/InventoryReserved.v1.json",
+          "title": "InventoryReserved.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "quantity": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "sku",
+                  "quantity"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "lines"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "NotificationFailed@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "a3ca7de5d858fc3d9435a7864d8eb3b6929880623e3b3689d5754a8bb08ba61d",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/NotificationFailed.v1.json",
+          "title": "NotificationFailed.v1",
+          "type": "object",
+          "properties": {
+            "notificationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "channel": {
+              "enum": [
+                "email",
+                "sms"
+              ]
+            },
+            "template": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "notificationId",
+            "channel",
+            "template",
+            "reason"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "NotificationSent@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "6fe4e9cd63317455e6ed6a6c5172c408a4269f64c5c3f7be6384c347d35828d1",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/NotificationSent.v1.json",
+          "title": "NotificationSent.v1",
+          "type": "object",
+          "properties": {
+            "notificationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "channel": {
+              "enum": [
+                "email",
+                "sms"
+              ]
+            },
+            "template": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "notificationId",
+            "channel",
+            "template"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "OrderCancelled@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "b940442663e1ae503e4f3de089dc1b150d5e0f6cd3f86354b476cd4875368885",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/OrderCancelled.v1.json",
+          "title": "OrderCancelled.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "customerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "customerId",
+            "reason"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "OrderConfirmed@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "1447436aadbc776ecd1ecb2f8a74e31d47361fc0efad444da32a49ce70db2114",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/OrderConfirmed.v1.json",
+          "title": "OrderConfirmed.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "customerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "totalAmount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          },
+          "required": [
+            "orderId",
+            "customerId",
+            "paymentId",
+            "totalAmount",
+            "currency"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "OrderConfirmed@2": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "ec838abd10dfaa7e7c7635d8aa4723af8797ccf597304d21003e6379ebce0efc",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/OrderConfirmed.v2.json",
+          "title": "OrderConfirmed.v2",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "customerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "total": {
+              "type": "object",
+              "properties": {
+                "amountMinor": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "currency": {
+                  "type": "string",
+                  "pattern": "^[A-Z]{3}$"
+                }
+              },
+              "required": [
+                "amountMinor",
+                "currency"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "orderId",
+            "customerId",
+            "paymentId",
+            "total"
+          ],
+          "additionalProperties": true,
+          "description": "v2: total is a Money value object {amountMinor, currency}. Breaking change vs v1 → new major version (Part 14.3)."
+        }
+      }
+    ]
+  },
+  "OrderCreated@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "f091003fdfad5e064c24eb404aaadc27abbb7e9e75165ae68b756f4c6ca0af64",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/OrderCreated.v1.json",
+          "title": "OrderCreated.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "customerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            "totalAmount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "productName": {
+                    "type": "string"
+                  },
+                  "unitPrice": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  },
+                  "quantity": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "sku",
+                  "unitPrice",
+                  "currency",
+                  "quantity"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "customerId",
+            "currency",
+            "totalAmount",
+            "lines"
+          ],
+          "additionalProperties": true,
+          "description": "No shipping address: PII stays in order_db."
+        }
+      }
+    ]
+  },
+  "PaymentFailed@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "b7ff742ded429f152a9eb5b277b576cbec9266e98308fe0f91eeb18025b23198",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/PaymentFailed.v1.json",
+          "title": "PaymentFailed.v1",
+          "type": "object",
+          "properties": {
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "reason": {
+              "enum": [
+                "INSUFFICIENT_FUNDS",
+                "CARD_EXPIRED",
+                "CARD_DECLINED",
+                "PROVIDER_ERROR"
+              ]
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "paymentId",
+            "orderId",
+            "reason",
+            "retryable"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "PaymentInitiated@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "e072a46d475495f11be76f64727a7f3c85da952671577583da70a55fb9f3284c",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/PaymentInitiated.v1.json",
+          "title": "PaymentInitiated.v1",
+          "type": "object",
+          "properties": {
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          },
+          "required": [
+            "paymentId",
+            "orderId",
+            "amount",
+            "currency"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "PaymentRefunded@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "3ec50a4d458be5c44476fdf4330395b02cad2185936fd6f2dad71c0ad55f2900",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/PaymentRefunded.v1.json",
+          "title": "PaymentRefunded.v1",
+          "type": "object",
+          "properties": {
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "refundId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            }
+          },
+          "required": [
+            "paymentId",
+            "refundId",
+            "orderId",
+            "amount",
+            "currency"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "PaymentSucceeded@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "dbc42e693ced0f54ef1bd9219d9159d4973216683fd4d629ca8b3ee94eab0bff",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/PaymentSucceeded.v1.json",
+          "title": "PaymentSucceeded.v1",
+          "type": "object",
+          "properties": {
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            "providerRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "paymentId",
+            "orderId",
+            "amount",
+            "currency",
+            "providerRef"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ProductCreated@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "c0b30c9a58913f372b740204e68f51aa9943e4188e39a0fb03c3da2146df34d0",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ProductCreated.v1.json",
+          "title": "ProductCreated.v1",
+          "type": "object",
+          "properties": {
+            "productId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "categoryPath": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "published": {
+              "type": "boolean"
+            },
+            "variants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "attributes": {
+                    "type": "object"
+                  },
+                  "priceMinor": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "sku",
+                  "priceMinor",
+                  "currency"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "productId",
+            "name",
+            "categoryPath",
+            "published",
+            "variants",
+            "version"
+          ],
+          "additionalProperties": true,
+          "description": "Event-carried state transfer: the full product state."
+        }
+      }
+    ]
+  },
+  "ProductPriceChanged@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "7e58b2431c690d220f9b8ebdf24ead6feb937b91a93cdd0ebe7b778b71724810",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ProductPriceChanged.v1.json",
+          "title": "ProductPriceChanged.v1",
+          "type": "object",
+          "properties": {
+            "productId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "sku": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "oldPriceMinor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "newPriceMinor": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "productId",
+            "sku",
+            "oldPriceMinor",
+            "newPriceMinor",
+            "currency",
+            "version"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ProductPublished@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "8c30e7e5d1ad81ab38ad733c851e2cbfc0a7717306f0b57260d071bc23e0d499",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ProductPublished.v1.json",
+          "title": "ProductPublished.v1",
+          "type": "object",
+          "properties": {
+            "productId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "publishedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "productId",
+            "publishedAt",
+            "version"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ProductUpdated@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "5e82a235b947cdf60283dc2682782c4894c48320ab7194bb1bf65c4141f126d3",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ProductUpdated.v1.json",
+          "title": "ProductUpdated.v1",
+          "type": "object",
+          "properties": {
+            "productId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "categoryPath": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "published": {
+              "type": "boolean"
+            },
+            "variants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "attributes": {
+                    "type": "object"
+                  },
+                  "priceMinor": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "sku",
+                  "priceMinor",
+                  "currency"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 1
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "productId",
+            "name",
+            "categoryPath",
+            "published",
+            "variants",
+            "version"
+          ],
+          "additionalProperties": true,
+          "description": "Event-carried state transfer: the full product state."
+        }
+      }
+    ]
+  },
+  "StockLevelChanged@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "1765b9485e64ccb3b95c6d7bf5a7435f4f38c81d1d3358fc0dffe9b2d40259eb",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/StockLevelChanged.v1.json",
+          "title": "StockLevelChanged.v1",
+          "type": "object",
+          "properties": {
+            "sku": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "productId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "onHand": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available": {
+              "type": "integer"
+            },
+            "stockVersion": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "sku",
+            "productId",
+            "onHand",
+            "available",
+            "stockVersion"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "UserRegistered@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "31b7438ee8c4fb084a9e58a645653ea60ce5f9de4cc4f0986aca750d664cf460",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/UserRegistered.v1.json",
+          "title": "UserRegistered.v1",
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "email": {
+              "type": "string",
+              "format": "email"
+            },
+            "registeredAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "userId",
+            "email",
+            "registeredAt"
+          ],
+          "additionalProperties": true,
+          "description": "PII: email. Topic retention 7 days."
+        }
+      }
+    ]
+  },
+  "UserRoleChanged@1": {
+    "kind": "events",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "898ad41bffe4d0bd7db613890f18f89f4cffe8922c9c332f4203036bae33796d",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/UserRoleChanged.v1.json",
+          "title": "UserRoleChanged.v1",
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "changedBy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "userId",
+            "roles",
+            "changedBy"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "CommitReservation@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "7a5708b652fe357602fa8a4d1c937469a017943e8373648b9ef725a661112936",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/CommitReservation.v1.json",
+          "title": "CommitReservation.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "skus": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "skus"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "NotificationRequested@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "2407881c7f8e75e48a13976885edb3a192575ab7565828831577210ebbc69c3f",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/NotificationRequested.v1.json",
+          "title": "NotificationRequested.v1",
+          "type": "object",
+          "properties": {
+            "notificationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "channel": {
+              "enum": [
+                "email",
+                "sms"
+              ]
+            },
+            "template": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recipient": {
+              "type": "object"
+            },
+            "data": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "notificationId",
+            "channel",
+            "template",
+            "recipient",
+            "data"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ProcessPayment@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "bfa7b14e1f40ab9a65f2ed17de81f08600816c0b1afc63782a891b356efabf5e",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ProcessPayment.v1.json",
+          "title": "ProcessPayment.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "currency": {
+              "type": "string",
+              "pattern": "^[A-Z]{3}$"
+            },
+            "paymentToken": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "required": [
+            "orderId",
+            "amount",
+            "currency",
+            "paymentToken"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "RefundPayment@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "58910734624fbb0481e3c93bb46cb8aab613f06668f27853a8e5b46ac8e56a93",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/RefundPayment.v1.json",
+          "title": "RefundPayment.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "paymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "amount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "orderId",
+            "paymentId",
+            "amount",
+            "reason"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ReleaseInventory@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "c2ded1272accb8e643e60a4287c6f120810d59e7367148c6b47f986d57184ca9",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ReleaseInventory.v1.json",
+          "title": "ReleaseInventory.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "skus": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "skus"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  },
+  "ReserveInventory@1": {
+    "kind": "commands",
+    "revisions": [
+      {
+        "revision": 1,
+        "sha256": "a3df2104abfcdd4e455250bdde5a6f39453eb8a5eb8cde927e836268db430f9e",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://contracts.shopflow.example/ReserveInventory.v1.json",
+          "title": "ReserveInventory.v1",
+          "type": "object",
+          "properties": {
+            "orderId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "quantity": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                },
+                "required": [
+                  "sku",
+                  "quantity"
+                ],
+                "additionalProperties": true
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "orderId",
+            "lines"
+          ],
+          "additionalProperties": true
+        }
+      }
+    ]
+  }
+}

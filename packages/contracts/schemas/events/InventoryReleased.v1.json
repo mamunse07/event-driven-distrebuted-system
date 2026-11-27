@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/InventoryReleased.v1.json",
+  "title": "InventoryReleased.v1",
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "skus": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 50,
+      "description": "Why stock was released. Known values: COMPENSATION (saga sent ReleaseInventory), RESERVATION_EXPIRED (TTL sweeper, Part 16.5). Open set: readers must accept unknown values (Part 14.2)."
+    }
+  },
+  "required": [
+    "orderId",
+    "skus"
+  ],
+  "additionalProperties": true
+}

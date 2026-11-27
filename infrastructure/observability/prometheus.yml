@@ -1,0 +1,23 @@
+# Part 29.3 — Prometheus for local development (compose profile "observability").
+# The services run on the host (npm run start:*), each with METRICS_PORT set as below.
+# In Kubernetes (Part 32) targets come from service discovery instead: every pod exposes :9464/metrics.
+global:
+  scrape_interval: 15s          # production default; the labs use 1 s to see short runs
+  evaluation_interval: 15s
+rule_files:
+  - alerts.yml
+  - slo-rules.yml              # generated from slos.yaml (Part 30)
+  - red-use-rules.yml          # RED per service, USE per process (Part 30.3)
+scrape_configs:
+  - job_name: shopflow
+    static_configs:
+      - targets:
+          - host.docker.internal:9464   # api-gateway
+          - host.docker.internal:9465   # order-service API
+          - host.docker.internal:9466   # order-service worker
+          - host.docker.internal:9467   # inventory-service worker
+          - host.docker.internal:9468   # payment-service worker
+  - job_name: rabbitmq                  # broker side: queue depth, unacked, consumers (rabbitmq_prometheus)
+    metrics_path: /metrics/detailed
+    params: { family: [queue_coarse_metrics, queue_consumer_count] }
+    static_configs: [{ targets: ['rabbitmq:15692'] }]

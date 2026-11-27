@@ -1,0 +1,77 @@
+# EventPass — reference architecture catalog (Appendix C). Same schema and the same rules as ShopFlow's:
+#   SHOPFLOW_ROOT=capstone/eventpass/reference node tools/check-architecture.js
+# One broker (ADR-004): RabbitMQ on Amazon MQ. The `topics` below are topic exchanges, each feeding one quorum queue
+# per consuming service (replicated ×3, so replicationFactor 3 and minInsyncReplicas 2 keep their meaning: a quorum).
+# retentionDays = how long the OWNER's outbox keeps published rows for re-publishing (Amazon MQ has no streams, so
+# replay comes from the owner — corrected in Appendix E). Partitions = 1: one ordered queue per consumer.
+version: 1
+
+policies:
+  maxSyncDependenciesPerService: 1
+  topicNamePattern: '^[a-z]+\.[a-z-]+\.v[0-9]+$'
+  eventCompatibility: FULL_TRANSITIVE
+  commandCompatibility: BACKWARD_TRANSITIVE
+
+teams: [platform, commerce, access, discovery]
+
+services:
+  edge-gateway:
+    team: platform
+    context: Edge
+    database: null
+    processes: [api]
+    syncDependencies: []               # JWT verified with the IdP's JWKS (cached); admission tokens verified locally
+  admission-service:
+    team: platform
+    context: Waiting room
+    database: null                     # Redis: queue positions only — losing them re-queues people (ADR-002)
+    processes: [api]
+    syncDependencies: []
+  commerce-core:
+    team: commerce
+    context: Events, seat inventory, holds, orders, pricing, resale   # a modular monolith (one team, one database)
+    database: { name: commerce_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+  payment-service:
+    team: commerce
+    context: Payments
+    database: { name: payment_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+    externalDependencies: [psp]
+  access-service:
+    team: access
+    context: Tickets and entry
+    database: { name: access_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+    externalDependencies: [gate-scanners]
+  discovery-service:
+    team: discovery
+    context: Search and event pages
+    database: { name: discovery_db, engine: postgresql }
+    processes: [api, worker]
+    syncDependencies: []
+
+events:
+  EventPublished:     { owner: commerce-core,   topic: commerce.event-events.v1,   key: eventId, version: 1, consumers: [discovery-service, access-service] }
+  AvailabilityChanged: { owner: commerce-core,  topic: commerce.availability.v1,   key: eventId, version: 1, consumers: [discovery-service] }
+  OrderConfirmed:     { owner: commerce-core,   topic: commerce.order-events.v1,   key: orderId, version: 1, consumers: [access-service] }
+  OrderCancelled:     { owner: commerce-core,   topic: commerce.order-events.v1,   key: orderId, version: 1, consumers: [access-service] }
+  PaymentSucceeded:   { owner: payment-service, topic: payments.payment-events.v1, key: orderId, version: 1, consumers: [commerce-core] }
+  PaymentFailed:      { owner: payment-service, topic: payments.payment-events.v1, key: orderId, version: 1, consumers: [commerce-core] }
+  TicketsIssued:      { owner: access-service,  topic: access.ticket-events.v1,    key: orderId, version: 1, consumers: [commerce-core] }
+  TicketScanned:      { owner: access-service,  topic: access.entry-events.v1,     key: ticketId, version: 1, consumers: [], justification: 'entry audit and the organiser''s live attendance; no service acts on it' }
+
+topics:
+  commerce.event-events.v1:    { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  commerce.availability.v1:    { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 1 }
+  commerce.order-events.v1:    { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  payments.payment-events.v1:  { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  access.ticket-events.v1:     { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 30 }
+  access.entry-events.v1:      { partitions: 1, replicationFactor: 3, minInsyncReplicas: 2, retentionDays: 7 }
+
+commands:
+  ProcessPayment: { receiver: payment-service, senders: [commerce-core], exchange: eventpass.commands, routingKeys: [payment.process], queues: [payment-service.process] }
+  RefundPayment:  { receiver: payment-service, senders: [commerce-core], exchange: eventpass.commands, routingKeys: [payment.refund],  queues: [payment-service.refund] }

@@ -1,0 +1,135 @@
+# Part 42 — architecture maturity per pattern.
+# For each pattern: three levels (1 small · 2 growing · 3 large scale), when NOT to use it, the triggers that move a
+# system up (with numbers), and where ShopFlow stands:
+#   built  = the level ShopFlow implements (evidence: files that must exist — checked by tools/maturity.js)
+#   needed = the level ShopFlow's OWN numbers call for (tools/capacity.js: 5.6 orders/s peak, 83/s flash sale,
+#            one team of developers, two people part-time on the platform). A judgement, written down so it can be argued.
+version: 1
+scale:
+  orders_per_s_peak: 5.6
+  orders_per_s_flash_sale: 83.3
+  teams: 1
+  platform_people: 2
+patterns:
+  - id: service-boundaries
+    title: Service boundaries
+    chapter: "42.2"
+    levels:
+      1: { name: "modular monolith", what: "bounded contexts as modules, one deploy, one schema per module, interfaces only between modules", cost: "one process to run; discipline to keep modules apart" }
+      2: { name: "monolith + a few services", what: "split the modules with a real reason: a compliance boundary (payment), a different load (search), a second team", cost: "a network boundary per split; its contract" }
+      3: { name: "service per bounded context", what: "each context its own service, database, pipeline and on-call", cost: "per-service operations × N; distributed debugging" }
+    when_not: ["one team and no module with a different load or compliance boundary", "boundaries not yet stable (the domain is still being learned)"]
+    move_up_when: ["1→2: a module needs its own scaling (≥ 10× the others' load) or a compliance scope (PCI)", "2→3: more than 2 teams, or more than 3 modules that each change weekly on their own"]
+    shopflow: { built: 3, needed: 2, v2: 2, evidence: [docs/architecture/catalog.yaml, tools/check-architecture.js, tools/architecture-smells.js] }
+
+  - id: communication
+    title: Communication and contracts
+    chapter: "42.3"
+    levels:
+      1: { name: "in-process calls and REST", what: "function calls inside the monolith; REST with OpenAPI at the edge", cost: "none beyond the API's" }
+      2: { name: "sync for answers, messages otherwise", what: "sync only for an answer needed now; commands and events through an outbox; JSON Schema contracts with a compatibility gate", cost: "eventual consistency; two transports" }
+      3: { name: "governed contracts at scale", what: "schema registry, consumer-driven contracts per environment, deprecation measured per client, maybe gRPC/Protobuf", cost: "a registry and a broker of pacts to operate" }
+    when_not: ["a registry for one repository's consumers (the lock file is enough)", "events for a question that needs an answer now"]
+    move_up_when: ["1→2: the first service boundary (Level 2 of service-boundaries)", "2→3: a consumer outside the repository, or more than ~20 pacts (ADR-015)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-003-rest-commands-and-events.md, packages/contracts/schemas.lock.json, tools/api-diff.js] }
+
+  - id: messaging
+    title: Messaging infrastructure
+    chapter: "42.4"
+    levels:
+      1: { name: "database as the queue", what: "outbox table + a polling worker, SKIP LOCKED; no broker", cost: "polling load; no fan-out to many consumers" }
+      2: { name: "one broker", what: "RabbitMQ (commands and events via topic exchanges) OR Kafka (events + retry topics)", cost: "one broker to run and learn" }
+      3: { name: "a log and a queue", what: "Kafka for replayable facts, RabbitMQ for commands with per-message retry and DLQ", cost: "two brokers, two failure modes (Part 38.1, 38.2)" }
+    when_not: ["Kafka below ~1 MB/s with no replay need", "two brokers for one team (ADR-001's own trigger)"]
+    move_up_when: ["1→2: more than 3 consumers of one event, or > 500 messages/s", "2→3: ≥ 4 replays a year rebuild read models AND commands need per-message retry budgets"]
+    shopflow: { built: 3, needed: 2, v2: 2, evidence: [docs/adr/ADR-001-kafka-and-rabbitmq.md, packages/messaging/src/kafka/consumer.js, packages/messaging/src/rabbitmq/topology.js] }
+
+  - id: consistency
+    title: Consistency and idempotency
+    chapter: "42.5"
+    levels:
+      1: { name: "local transactions", what: "one database transaction per use case; idempotency keys on the API", cost: "none" }
+      2: { name: "outbox + idempotent consumers", what: "transactional outbox, inbox per consumer, idempotency by effect", cost: "a publisher per service; dedupe tables" }
+      3: { name: "sagas with compensation", what: "an orchestrated saga with timeouts, re-sends, compensations, reconciliation", cost: "Part 38's failure modes: re-send order, cascades, poison replies" }
+    when_not: ["a saga for a step whose wrong intermediate state harms nobody (use an event)", "2PC across services"]
+    move_up_when: ["1→2: more than 0 dual writes (a database change plus a message sent outside its transaction)", "2→3: money or stock spans 2+ services in one business process"]
+    shopflow: { built: 3, needed: 3, v2: 3, evidence: [docs/adr/ADR-016-checkout-saga-orchestration.md, docs/adr/ADR-017-outbox-publisher.md, docs/adr/ADR-018-idempotency.md] }
+
+  - id: read-models
+    title: Read models (CQRS, event sourcing)
+    chapter: "42.6"
+    levels:
+      1: { name: "queries on the write model", what: "indexes, views, a read replica", cost: "none" }
+      2: { name: "projections from events", what: "CQRS read models per query (search, reports), rebuildable from the log, order-insensitive", cost: "lag; a rebuild procedure; permutation tests (Part 38.16)" }
+      3: { name: "event sourcing where history is the business", what: "the event log IS the state for one aggregate (ledger, wallet)", cost: "versioned events forever; snapshots; replays" }
+    when_not: ["event sourcing for CRUD-shaped data (orders, ADR-009)", "a projection where a SQL view answers the query"]
+    move_up_when: ["1→2: a query needs another store (full-text) or data from 2+ services", "2→3: more than 1 request a month to explain every change of a balance (an auditor, the product)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-008-cqrs-without-event-sourcing.md, docs/adr/ADR-009-event-sourcing.md, labs/part-38/out-of-order-lab.js] }
+
+  - id: resilience
+    title: Resilience
+    chapter: "42.7"
+    levels:
+      1: { name: "timeouts and retries", what: "an enforced timeout on every call, bounded retries with backoff", cost: "none" }
+      2: { name: "budgets and breakers", what: "deadline propagation, retry budget, bulkhead, circuit (window ≥ 3 × timeout), load shedding", cost: "tuning; a shared library" }
+      3: { name: "adaptive and platform-level", what: "adaptive concurrency limits, outlier detection, mesh-level policies, chaos in production", cost: "a mesh or a team that owns resilience" }
+    when_not: ["a circuit around a call without an enforced timeout (Part 38.5)", "retries at every layer (Part 40.10)"]
+    move_up_when: ["1→2: 1 synchronous dependency on the request path", "2→3: more than ~3 services need hand-tuned limits, or > ~20 services (ADR-021, ADR-029)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [packages/resilience/src/circuit.js, services/payment-service/src/adapters/psp/psp-circuit.js, docs/adr/ADR-021-resilience-policy.md] }
+
+  - id: data-scaling
+    title: Data scaling and caching
+    chapter: "42.8"
+    levels:
+      1: { name: "one well-tuned primary", what: "indexes, statement timeouts, a pool sized by Little's law, PITR", cost: "none" }
+      2: { name: "HA, pooler, replicas, cache", what: "Multi-AZ synchronous standby, PgBouncer, read replicas for history, a fail-open cache", cost: "connection budget; replica lag; cache invalidation" }
+      3: { name: "partitioning and sharding", what: "table partitioning, outbox partitions, sharding by customer, per-region stores", cost: "cross-shard queries; resharding" }
+    when_not: ["sharding below ~10k writes/s on one table", "a cache as a source of truth (ADR-006)"]
+    move_up_when: ["1→2: money/stock needs RPO 0, or primary CPU > 60 % after query fixes", "2→3: one table above ~1 TB or ~10k writes/s (ADR-018's partitioning trigger)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-023-database-scaling-baseline.md, docs/architecture/connection-budget.yaml, docs/adr/ADR-006-redis.md],
+                notes: "partly: the pooler (ADR-023 decision 2) is not deployed; headroom 452 of 648 (Part 38.10)" }
+
+  - id: edge-and-identity
+    title: Edge and identity
+    chapter: "42.9"
+    levels:
+      1: { name: "the app is the edge", what: "TLS at a load balancer, sessions or JWT in the app", cost: "none" }
+      2: { name: "a thin gateway", what: "one edge: JWT verification, rate limits, routing, deprecation headers; an own auth service with rotating keys", cost: "a hop; a component on every request" }
+      3: { name: "BFFs, managed identity, workload identity", what: "a BFF per client type, an IdP, SPIFFE/mTLS between services", cost: "more edges; an identity platform" }
+    when_not: ["a BFF for one client", "an own auth-service when an IdP's free tier fits (ADR-019's option B)"]
+    move_up_when: ["1→2: 2 or more services behind one public host", "2→3: a second client type with different needs, or > ~5 service clients (ADR-019)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-010-api-gateway.md, docs/adr/ADR-019-authentication.md] }
+
+  - id: observability
+    title: Observability and SRE
+    chapter: "42.10"
+    levels:
+      1: { name: "logs and basic metrics", what: "structured logs, RED metrics, a health endpoint, a few threshold alerts", cost: "none" }
+      2: { name: "traces, SLOs, runbooks", what: "traces through the outbox, SLOs as code with burn-rate pages, cause alerts as tickets with runbooks, postmortems, failure drills", cost: "a stack (Prometheus, Loki, Tempo) or a SaaS bill" }
+      3: { name: "SRE at scale", what: "tail sampling, long-term metrics, error-budget gates across teams, chaos in production", cost: "a platform team for telemetry" }
+    when_not: ["an SLO per microservice (an SLO is per user journey)", "a page for a cause (it is a ticket)"]
+    move_up_when: ["1→2: 1 asynchronous step a customer waits for (an answer of 202)", "2→3: > ~1 M series, or trace cost forces sampling (ADR-025)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-025-observability.md, docs/adr/ADR-026-slos-and-alerting.md, infrastructure/observability/alerts.yml, labs/part-38/failure-lab.js] }
+
+  - id: delivery-and-platform
+    title: Delivery and platform
+    chapter: "42.11"
+    levels:
+      1: { name: "a PaaS and a pipeline", what: "containers on a managed platform (ECS Fargate, Cloud Run, App Runner), one pipeline, rolling deploys", cost: "less control" }
+      2: { name: "Kubernetes with plain manifests", what: "EKS, Kustomize, probes, PDBs, HPA, default-deny, affected builds, signed images, canary", cost: "a cluster to upgrade (~yearly), two people's time" }
+      3: { name: "platform engineering", what: "GitOps, progressive delivery, a mesh, multi-cluster, an internal developer platform", cost: "a platform team" }
+    when_not: ["Kubernetes for fewer than ~5 workloads and a part-time platform (Part 40.13)", "a mesh without one of ADR-029's triggers"]
+    move_up_when: ["1→2: > ~10 services, or per-pod policies (NetworkPolicy, PDB) required", "2→3: > ~3 clusters or a second region (ADR-031), > ~20 services (ADR-029)"]
+    shopflow: { built: 2, needed: 1, v2: 1, evidence: [docs/adr/ADR-007-kubernetes-vs-ecs.md, docs/adr/ADR-028-kubernetes-manifests.md, docs/adr/ADR-031-delivery-pipeline.md] }
+
+  - id: disaster-recovery
+    title: Disaster recovery and multi-region
+    chapter: "42.12"
+    levels:
+      1: { name: "backups and PITR", what: "automated backups, PITR, a restore tested once", cost: "none" }
+      2: { name: "objectives as code, drills", what: "tiered RPO/RTO checked in CI, backups to a locked vault in another account and region, runbooks, drills as evidence", cost: "a second account; drill time" }
+      3: { name: "pilot light / active-active", what: "a warm second region, replicated stores, traffic failover", cost: "2× infrastructure for the warm parts; data conflicts for active-active" }
+    when_not: ["active-active without a business case for minutes of RTO", "multi-region before a single region's restore is drilled"]
+    move_up_when: ["1→2: money in the system, or a contract with an RTO of 24 h or less", "2→3: revenue per hour of downtime makes 24 h unacceptable (ADR-034)"]
+    shopflow: { built: 2, needed: 2, v2: 2, evidence: [docs/adr/ADR-034-disaster-recovery.md, docs/dr/catalog.yaml, tools/check-dr.js],
+                notes: "objectives as code and drills exist; 25 of 33 objectives never drilled (check:dr)" }

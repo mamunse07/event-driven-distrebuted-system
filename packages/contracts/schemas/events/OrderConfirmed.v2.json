@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/OrderConfirmed.v2.json",
+  "title": "OrderConfirmed.v2",
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "total": {
+      "type": "object",
+      "properties": {
+        "amountMinor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      },
+      "required": [
+        "amountMinor",
+        "currency"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "orderId",
+    "customerId",
+    "paymentId",
+    "total"
+  ],
+  "additionalProperties": true,
+  "description": "v2: total is a Money value object {amountMinor, currency}. Breaking change vs v1 → new major version (Part 14.3)."
+}

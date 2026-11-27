@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/StockLevelChanged.v1.json",
+  "title": "StockLevelChanged.v1",
+  "type": "object",
+  "properties": {
+    "sku": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "productId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "onHand": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "available": {
+      "type": "integer"
+    },
+    "stockVersion": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "sku",
+    "productId",
+    "onHand",
+    "available",
+    "stockVersion"
+  ],
+  "additionalProperties": true
+}

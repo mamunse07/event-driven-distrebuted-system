@@ -1,0 +1,52 @@
+# Part 30.5 postmortem action item 1: the payment queue lost its only consumer for 60 s and nothing said so.
+rule_files: [../alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: worker gone, work waiting → ticket after 2m; a consumer comes back → resolved
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_detailed_queue_consumers{queue="payment-service.process"}'
+        values: '1 1 0 0 0 0 0 1 1'
+      - series: 'rabbitmq_detailed_queue_messages_ready{queue="payment-service.process"}'
+        values: '0 0 40 80 120 160 200 0 0'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="notification-service.events"}'   # idle queue, no consumer: not an incident
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'rabbitmq_detailed_queue_messages_ready{queue="notification-service.events"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      # Part 38.5: a retry wait queue and a DLQ hold messages with no consumer — by design, not an incident
+      - series: 'rabbitmq_detailed_queue_consumers{queue="payment-service.process.retry.1"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'rabbitmq_detailed_queue_messages_ready{queue="payment-service.process.retry.1"}'
+        values: '10 10 10 10 10 10 10 10 10'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="payment-service.process.dlq"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'rabbitmq_detailed_queue_messages_ready{queue="payment-service.process.dlq"}'
+        values: '3 3 3 3 3 3 3 3 3'
+    alert_rule_test:
+      - { eval_time: 3m, alertname: QueueWithoutConsumers, exp_alerts: [] }
+      - eval_time: 4m
+        alertname: QueueWithoutConsumers
+        exp_alerts:
+          - exp_labels: { severity: ticket, queue: payment-service.process }
+            exp_annotations:
+              summary: "payment-service.process: messages waiting and no consumer attached (worker down or crash-looping)"
+              runbook: docs/ops/runbooks.md#queue-without-consumers
+      - { eval_time: 8m, alertname: QueueWithoutConsumers, exp_alerts: [] }
+
+  - name: Part 38.14 — overdue flaps with re-sends (never 5m), the oldest saga age does not
+    interval: 30s
+    input_series:
+      - series: 'checkout_sagas_overdue{awaiting="INVENTORY_RESERVATION"}'
+        values: '0 2 0 6 0 4 0 8 0 4 0 8'
+      - series: 'checkout_sagas_oldest_age_seconds{awaiting="INVENTORY_RESERVATION"}'
+        values: '5 35 65 95 125 155 185 215 245 275 305 335'
+    alert_rule_test:
+      - { eval_time: 5m, alertname: SagasOverdue, exp_alerts: [] }
+      - { eval_time: 3m, alertname: SagasStuck, exp_alerts: [] }
+      - eval_time: 4m30s
+        alertname: SagasStuck
+        exp_alerts:
+          - exp_labels: { severity: ticket, awaiting: INVENTORY_RESERVATION }
+            exp_annotations:
+              summary: "INVENTORY_RESERVATION: the oldest running checkout is 4m 5s old — customers see 'pending'"
+              runbook: docs/ops/runbooks.md#sagas-overdue

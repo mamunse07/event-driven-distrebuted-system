@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/NotificationSent.v1.json",
+  "title": "NotificationSent.v1",
+  "type": "object",
+  "properties": {
+    "notificationId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "channel": {
+      "enum": [
+        "email",
+        "sms"
+      ]
+    },
+    "template": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "notificationId",
+    "channel",
+    "template"
+  ],
+  "additionalProperties": true
+}

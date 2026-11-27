@@ -1,0 +1,113 @@
+# Part 29.4 — CAUSE alerts. Each one names the customer impact in its summary and has a runbook.
+# Part 30.4: the checkout error/latency alerts moved to SLO burn-rate alerts (slo-rules.yml, generated from
+# slos.yaml). PAGES come from SLOs (symptoms); these causes open TICKETS and tell the on-call engineer
+# WHERE to look once a page arrives. A cause that can hurt customers before any SLO notices stays here.
+groups:
+  - name: shopflow-checkout
+    rules:
+      - alert: SagasOverdue
+        expr: sum(checkout_sagas_overdue) > 0
+        for: 5m
+        labels: { severity: ticket }                    # the page is CheckoutCompletionBudgetBurn* (Part 30)
+        annotations:
+          summary: "Checkouts waiting past their deadline: customers see 'pending'"
+          runbook: docs/ops/runbooks.md#sagas-overdue
+      # Part 38.14: the cascade lab kept 180 orders pending for 150 s while checkout_sagas_overdue flapped 0–8 (each
+      # re-send moves the deadline) — SagasOverdue never held for its 5 minutes. Age does not flap.
+      - alert: SagasStuck
+        expr: max by (awaiting) (checkout_sagas_oldest_age_seconds) > 120
+        for: 2m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.awaiting }}: the oldest running checkout is {{ $value | humanizeDuration }} old — customers see 'pending'"
+          runbook: docs/ops/runbooks.md#sagas-overdue
+  # Part 38.5: a slow PSP never failed a single call before the port enforced its timeout — the only visible effect
+  # was throughput = prefetch ÷ latency (10 ÷ 6 s = 1.7 payments/s for 4 arriving), and RabbitQueueBacklog (> 1 000)
+  # would have taken minutes. Latency is the earliest signal; the circuit says the PSP is effectively down.
+  - name: shopflow-payments
+    rules:
+      - alert: PaymentPspSlow
+        expr: histogram_quantile(0.99, sum by (le) (rate(psp_request_duration_seconds_bucket{operation="charge"}[5m]))) > 2.5
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "PayFast charge p99 {{ $value | humanizeDuration }}: payment throughput is capped at prefetch ÷ latency, orders wait"
+          runbook: docs/ops/runbooks.md#payment-psp-slow
+      - alert: PaymentPspCircuitOpen
+        expr: max(psp_circuit_open) == 1
+        for: 2m
+        labels: { severity: ticket }                    # the page is CheckoutCompletionBudgetBurn* if it lasts
+        annotations:
+          summary: "PayFast circuit open: payment consumers are paused, orders stay 'awaiting payment'"
+          runbook: docs/ops/runbooks.md#payment-psp-circuit-open
+  - name: shopflow-messaging
+    rules:
+      - alert: OutboxStuck
+        expr: max by (outbox) (outbox_oldest_pending_age_seconds) > 60
+        for: 2m
+        labels: { severity: ticket }                    # its customer impact pages via the completion SLO
+        annotations:
+          summary: "{{ $labels.outbox }}: a message waits > 60 s in the outbox (publisher down, broker down, or no leader)"
+          runbook: docs/ops/runbooks.md#outbox-stuck
+      - alert: OutboxParked
+        expr: max by (outbox) (outbox_parked_messages) > 0
+        for: 1m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.outbox }}: messages parked after a permanent publish error"
+          runbook: docs/ops/runbooks.md#outbox-parked
+      - alert: MessagesPoisoned
+        expr: sum by (destination) (increase(messaging_process_messages_total{outcome="poison"}[10m])) > 0
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.destination }}: poison messages went to the DLQ / blocked a partition"
+          runbook: docs/ops/runbooks.md#poison-messages
+      - alert: KafkaConsumerBehind
+        expr: max by (group, topic) (kafka_consumer_last_record_age_seconds) > 60
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.group }} handles {{ $labels.topic }} records more than 60 s after they were written"
+          runbook: docs/ops/runbooks.md#consumer-lag
+      - alert: RabbitQueueBacklog
+        expr: sum by (queue) (rabbitmq_detailed_queue_messages_ready) > 1000
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.queue }}: more than 1000 messages waiting for 10 min"
+          runbook: docs/ops/runbooks.md#queue-backlog
+      # Part 30.5 postmortem action item: the payment worker died, its queue had NO consumer, and the 1000-message
+      # threshold above never fired (230 waiting). Work that nobody consumes is the cause, not the queue length.
+      # Part 38.5: retry wait queues (<q>.retry.<n>) and DLQs have NO consumer by design — the lab's first PSP timeout
+      # made this condition true for payment-service.process.retry.1. Only work queues count.
+      - alert: QueueWithoutConsumers
+        expr: |
+          max by (queue) (rabbitmq_detailed_queue_consumers{queue!~".+[.](retry[.][0-9]+|dlq)"}) == 0
+          and on (queue) sum by (queue) (rabbitmq_detailed_queue_messages_ready) > 0
+        for: 2m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.queue }}: messages waiting and no consumer attached (worker down or crash-looping)"
+          runbook: docs/ops/runbooks.md#queue-without-consumers
+  - name: shopflow-platform
+    rules:
+      - alert: DbPoolWaiting
+        expr: max by (service, pool) (db_client_connections{state="waiting"}) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.service }}: requests queue for a database connection (Part 27.2)"
+          runbook: docs/ops/runbooks.md#db-pool
+      - alert: SchemaBehindRelease
+        expr: min by (service) (shopflow_schema_ready) == 0
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.service }}: a rollout waits for its migration (Part 28.4)"
+          runbook: docs/ops/runbooks.md#schema-behind
+      - alert: TargetDown
+        expr: up{job="shopflow"} == 0
+        for: 2m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.instance }} cannot be scraped"

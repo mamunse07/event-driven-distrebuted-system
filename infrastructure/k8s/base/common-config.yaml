@@ -1,0 +1,16 @@
+# Part 32.2 — configuration shared by every ShopFlow process (non-secret). Secrets: one Secret per service,
+# mounted as files at /run/secrets/shopflow (Part 31.5: NAME_FILE → NAME).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shopflow-common
+data:
+  NODE_ENV: production
+  LOG_LEVEL: info
+  METRICS_PORT: "9464"
+  JWT_ISSUER: http://auth-service:3001
+  JWT_AUDIENCE: shopflow-api
+  JWKS_URL: http://auth-service:3001/.well-known/jwks.json
+  KAFKA_BROKERS: kafka:9092
+  SHUTDOWN_DRAIN_MS: "5000"          # endpoints are removed in parallel with SIGTERM: keep serving 5 s (32.5)
+  SHUTDOWN_TIMEOUT_MS: "25000"       # < terminationGracePeriodSeconds (30)

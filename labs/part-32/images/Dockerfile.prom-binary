@@ -1,0 +1,6 @@
+# Lab stand-in for prom/prometheus and prom/alertmanager: the official release binaries on the lab base.
+FROM shopflow-lab/noble:minbase
+ARG BINARY
+COPY ${BINARY} /bin/
+USER 65534
+ENTRYPOINT ["/bin/app"]

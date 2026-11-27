@@ -1,0 +1,237 @@
+# Part 44 — alternative technologies, against ShopFlow's choices in V1 and V2 (ADR-037).
+# Checked by tools/alternatives.js:
+#   - every ADR named exists; every choose_when line carries a number (a trigger, not a taste)
+#   - verdict ∈ adopted-in-v1 | adopt-in-v2 | not-now | avoid-here
+#   - facts age: each has a source (https) and the day it was checked; older than max_fact_age_days → stale
+# Facts are about the outside world (versions, licences, prices) and were looked up on the day in `checked`.
+version: 1
+max_fact_age_days: 365
+alternatives:
+  - id: grpc
+    technology: gRPC (Protobuf over HTTP/2; Connect-ES on Node.js)
+    chapter: "44.1"
+    replaces: "REST + JSON for internal synchronous calls"
+    v1: "1 internal sync call on the checkout path (order → product prices), REST + JSON, resilient client (ADR-021)"
+    v2: "0 internal sync calls on the checkout path — pricing is in process"
+    adrs: [ADR-003, ADR-021]
+    verdict: not-now
+    choose_when:
+      - "more than 3 internal synchronous calls on one request path, or more than ~1 000 internal RPC/s, and JSON encoding above 10 % of a service's CPU"
+      - "2 or more languages call the same internal API and need generated clients from one schema"
+    avoid_when: ["the only callers are a browser and 1 internal client", "the call should not be synchronous at all (ADR-003)"]
+    cost: "Protobuf schemas and code generation; HTTP/2 through every hop (ALB supports gRPC to targets); debugging without curl-readable bodies"
+    keeps: "the port: order-service's ProductPricing port hides the transport; a gRPC adapter replaces the HTTP adapter"
+    facts:
+      - claim: "Connect-Node serves the Connect, gRPC and gRPC-Web protocols from one Node.js handler"
+        source: https://connectrpc.com/docs/node
+        checked: 2026-11-27
+      - claim: "Connect-ES 2.0 needs Node.js 18+ and generates services with protoc-gen-es (no separate Connect plugin)"
+        source: https://buf.build/blog/connect-es-v2
+        checked: 2026-11-27
+
+  - id: graphql
+    technology: GraphQL (one schema at the edge; federation across services)
+    chapter: "44.2"
+    replaces: "the REST edge API (/v1) for clients"
+    v1: "REST /v1 with OpenAPI, additive evolution and a breaking-change gate (ADR-033); one web client"
+    v2: "same"
+    adrs: [ADR-010, ADR-033]
+    verdict: not-now
+    choose_when:
+      - "2 or more client types (web, mobile, partner) that need different shapes of the same data, and more than 3 REST round trips per screen"
+      - "more than ~5 teams owning parts of one client-facing graph (federation)"
+    avoid_when: ["one client and one team", "public partner APIs that need HTTP caching and simple rate limits per endpoint"]
+    cost: "query cost limits (depth, complexity) instead of per-endpoint limits; N+1 resolvers (DataLoader); caching moves from HTTP to the client; federation router licences"
+    keeps: "the use cases: resolvers call the same application services as the REST handlers"
+    facts:
+      - claim: "Apollo Federation 2 libraries and Apollo Router Core are under the Elastic License v2; internal use is unaffected, offering it as a managed service is not allowed"
+        source: https://www.apollographql.com/docs/resources/elastic-license-v2-faq/
+        checked: 2026-11-27
+
+  - id: nats
+    technology: NATS with JetStream
+    chapter: "44.3"
+    replaces: "RabbitMQ (commands) and/or Kafka (events)"
+    v1: "Kafka (MSK) for events, RabbitMQ (Amazon MQ) for commands (ADR-001)"
+    v2: "RabbitMQ (Amazon MQ) only"
+    adrs: [ADR-001, ADR-011, ADR-037]
+    verdict: not-now
+    choose_when:
+      - "messaging must reach edge sites or more than 2 regions with leaf nodes, or request-reply latency under 1 ms matters"
+      - "one system must replace 2 brokers (a queue and a log), and the team has at least 1 person who will operate it (AWS's catalogue has no managed NATS)"
+    avoid_when: ["the money path, while a managed RabbitMQ with quorum queues exists in the same cloud", "a team of 2 platform people who already run one broker"]
+    cost: "self-operated cluster or a vendor (Synadia); a third messaging model to learn; fewer Node.js production stories than RabbitMQ"
+    keeps: "packages/messaging's publisher/consumer ports; the outbox and inbox are transport-agnostic"
+    facts:
+      - claim: "NATS Server 2.15 (2026-09-17) is the latest release; 2.14 (2026-04-30) is maintained; 2.12 reached end of life on 2026-08-12"
+        source: https://docs.nats.io/release-notes/
+        checked: 2026-11-27
+      - claim: "NATS Server 2.12 added atomic batch publish and delayed message scheduling"
+        source: https://nats.io/blog/nats-server-2.14-release/
+        checked: 2026-11-27
+      - claim: "A Jepsen analysis of NATS 2.12.1 led to fixes shipped in 2.12.3; JetStream's fsync interval is a durability/performance setting"
+        source: https://www.synadia.com/blog/jepsen-nats-2-12-1
+        checked: 2026-11-27
+
+  - id: opensearch
+    technology: OpenSearch / Elasticsearch
+    chapter: "44.4"
+    replaces: "the search store"
+    v1: "MongoDB, case-insensitive $regex per word (review F-09)"
+    v2: "PostgreSQL full-text, one text-search configuration per shop language"
+    adrs: [ADR-002, ADR-008, ADR-037]
+    verdict: not-now
+    choose_when:
+      - "more than ~1 M products, or search p95 above 200 ms on PostgreSQL at peak"
+      - "facets over more than 10 attributes, typo tolerance, synonyms per language, or relevance tuning a merchandiser owns"
+    avoid_when: ["a catalogue of thousands of products in 3 languages (PostgreSQL's configurations cover it)", "search as the source of truth for anything"]
+    cost: "a cluster (or Amazon OpenSearch Service) to size, upgrade and back up; mapping changes need a reindex; one more projection to keep order-insensitive (ADR-035)"
+    keeps: "search-service's store port and its projection; the rebuild-from-source path"
+    facts:
+      - claim: "Elastic added the AGPL as a licence option for Elasticsearch and Kibana in 2024, alongside ELv2 and SSPL"
+        source: https://www.elastic.co/blog/elasticsearch-is-open-source-again
+        checked: 2026-11-27
+      - claim: "OpenSearch, the AWS fork, is Apache-2.0 licensed and moved to the Linux Foundation in September 2024"
+        source: https://techcrunch.com/2024/09/29/elastic-founder-on-why-they-returned-to-open-source-four-years-after-going-proprietary/
+        checked: 2026-11-27
+
+  - id: clickhouse
+    technology: ClickHouse
+    chapter: "44.5"
+    replaces: "reporting's PostgreSQL read model (order_facts, daily_sales)"
+    v1: "reporting-service: projection from events into PostgreSQL (ADR-008)"
+    v2: "reporting module in core: views and order_facts in core_db"
+    adrs: [ADR-008, ADR-037]
+    verdict: not-now
+    choose_when:
+      - "order_facts above ~100 M rows (at 2.31 orders/s on average ≈ 73 M orders a year: the second year), or a report scan above 10 s on a replica"
+      - "dashboards with more than ~50 concurrent users, or customer-facing analytics with sub-second latency"
+    avoid_when: ["anything with updates and deletes as its main workload", "a source of truth"]
+    cost: "a second engine with its own replication and backups; CDC or a Kafka/RabbitMQ pipeline into it; ReplacingMergeTree semantics instead of UPDATE"
+    keeps: "the facts are already events with versions — the same stream feeds a ClickHouse table"
+    facts:
+      - claim: "ClickHouse's own guidance: start analytics on PostgreSQL, isolate it with indexes and replicas, add ClickHouse when measurable limits appear, and keep PostgreSQL as the system of record"
+        source: https://clickhouse.com/resources/engineering/clickhouse-vs-postgresql-analytics
+        checked: 2026-11-27
+
+  - id: temporal
+    technology: Temporal (durable execution)
+    chapter: "44.6"
+    replaces: "the hand-built saga orchestrator (checkout_sagas table, timeouts, re-sends)"
+    v1: "orchestrated saga in order-service, 3 remote steps, timeouts and re-sends in code (ADR-016)"
+    v2: "1 remote step (payment); the rest is local transactions"
+    adrs: [ADR-016, ADR-035, ADR-037]
+    verdict: not-now
+    choose_when:
+      - "more than 3 long-running business processes with timers and compensation (returns, subscriptions, B2B approvals), or a saga with more than 5 steps"
+      - "more than 2 incidents a quarter traced to the hand-built orchestration (re-send order, timeout races — Part 38.1, 38.14)"
+    avoid_when: ["V2's checkout: one remote step does not need a workflow engine", "a team that cannot keep workflow code deterministic and versioned"]
+    cost: "a Temporal cluster (or Temporal Cloud by actions), workflow versioning for every change, determinism rules in workflow code"
+    keeps: "the activities are the existing command handlers; idempotency by effect is still required (activities retry)"
+    facts:
+      - claim: "Temporal Cloud is pay-as-you-go, starting at $50 per million actions"
+        source: https://temporal.io/pricing
+        checked: 2026-11-27
+      - claim: "Workflow code must be deterministic; the TypeScript SDK runs workflows in a sandbox that replaces Math.random, Date and timers"
+        source: https://docs.temporal.io/dev-guide/typescript/durable-execution
+        checked: 2026-11-27
+
+  - id: nginx
+    technology: NGINX (as edge proxy or Kubernetes ingress)
+    chapter: "44.7"
+    replaces: "the Node.js api-gateway's proxying, or the ingress controller"
+    v1: "Node.js gateway (ADR-010); ingress: Traefik in the lab, ALB (AWS Load Balancer Controller) in production"
+    v2: "ALB → Node.js gateway on ECS"
+    adrs: [ADR-010, ADR-028]
+    verdict: avoid-here
+    choose_when:
+      - "the gateway's CPU above 50 % of its budget at peak with JWT checks moved to the proxy, or static assets above ~100 req/s served from the cluster"
+    avoid_when: ["the retired community ingress-nginx controller for anything new", "business logic in Lua/njs at the edge (ADR-010's rule)"]
+    cost: "configuration as files and reloads; JWT and rate limiting per user need modules or NGINX Plus"
+    keeps: "the gateway's routes table is data; a proxy can take it over"
+    facts:
+      - claim: "The community Ingress NGINX controller was retired in March 2026: no further releases, bug fixes or security fixes"
+        source: https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/
+        checked: 2026-11-27
+
+  - id: envoy
+    technology: Envoy (Envoy Gateway on Kubernetes Gateway API; sidecar or ambient mesh proxy)
+    chapter: "44.8"
+    replaces: "the Node.js gateway's proxying; a mesh's data plane"
+    v1: "Node.js gateway; no mesh (ADR-029: not now, Istio ambient first candidate)"
+    v2: "ECS — Envoy Gateway is a Kubernetes controller, so it leaves with Kubernetes"
+    adrs: [ADR-010, ADR-029, ADR-037]
+    verdict: not-now
+    choose_when:
+      - "Kubernetes stays and more than ~5 routes need per-route policy (retries, timeouts, auth) owned by the platform, not the services"
+      - "any of ADR-029's mesh triggers: more than ~20 services or more than 1 cluster"
+    avoid_when: ["ECS (V2)", "retries configured in Envoy AND in the resilience library — one owner per policy (ADR-029)"]
+    cost: "xDS configuration, CRDs to upgrade with the Gateway API; a minor release is supported 6 months"
+    keeps: "the HTTP contract of every service; the gateway's auth becomes Envoy's ext_authz or JWT filter"
+    facts:
+      - claim: "Envoy Gateway ships a minor release every quarter, and each minor release is supported for 6 months"
+        source: https://gateway.envoyproxy.io/news/releases/
+        checked: 2026-11-27
+      - claim: "Gateway API v1.4.0 was released on 2025-10-06"
+        source: https://kubernetes.io/blog/2025/11/06/gateway-api-v1-4/
+        checked: 2026-11-27
+
+  - id: ecs
+    technology: Amazon ECS on Fargate
+    chapter: "44.9"
+    replaces: "EKS"
+    v1: "EKS with Kustomize (ADR-007, ADR-028)"
+    v2: "ECS Fargate (ADR-037 decision 7)"
+    adrs: [ADR-007, ADR-037]
+    verdict: adopt-in-v2
+    choose_when:
+      - "fewer than 5 production workloads for 6 months, or fewer than 2 platform people (ADR-007)"
+      - "cluster upkeep above 10 % of the platform team's time over a quarter (ADR-036)"
+    avoid_when: ["per-pod network policy, operators or CRDs are required", "more than ~3 clusters or a second cloud"]
+    cost: "AWS-specific task definitions; no NetworkPolicy (security groups per service instead); fewer tools (no Kustomize overlays, no HPA — Application Auto Scaling)"
+    keeps: "images, digests, signatures, 12-factor configuration, secrets as files (ADR-027)"
+    facts:
+      - claim: "An EKS cluster costs $0.10 per hour in standard support and $0.60 per hour in extended support (after 14 months on a version)"
+        source: https://aws.amazon.com/eks/pricing/
+        checked: 2026-11-27
+
+  - id: serverless
+    technology: AWS Lambda (functions; durable functions for multi-step work)
+    chapter: "44.10"
+    replaces: "long-running workers (notification, projections, jobs) or whole services"
+    v1: "long-running Node.js workers in pods; outbox publishers with LISTEN/NOTIFY (ADR-017)"
+    v2: "workers in ECS tasks"
+    adrs: [ADR-007, ADR-017, ADR-027]
+    verdict: not-now
+    choose_when:
+      - "a workload busy less than 10 % of the time (a nightly report, a webhook bursty by 100×), finishing in under 15 minutes"
+      - "a new integration with its own queue that opens 0 connections to core_db or payment_db"
+    avoid_when: ["outbox publishers and consumers that hold LISTEN connections", "functions opening PostgreSQL connections without RDS Proxy (a burst of 1 000 cold starts = 1 000 connections)"]
+    cost: "cold starts; connection management (RDS Proxy); local testing; per-invocation observability"
+    keeps: "the application layer: handlers are functions already; only the adapter (event source → handler) changes"
+    facts:
+      - claim: "Lambda durable functions were announced on 2025-12-02 for Node.js 22 and 24 and Python 3.13/3.14"
+        source: https://aws.amazon.com/about-aws/whats-new/2025/12/lambda-durable-multi-step-applications-ai-workflows
+        checked: 2026-11-27
+
+  - id: managed-kafka
+    technology: Managed Kafka (MSK Provisioned Standard/Express, MSK Serverless, Confluent Cloud)
+    chapter: "44.11"
+    replaces: "how ShopFlow runs Kafka"
+    v1: "MSK Provisioned, Standard brokers: 3 × kafka.m7g.large, 500 GiB each (modules/data-stores)"
+    v2: "no Kafka"
+    adrs: [ADR-001, ADR-013, ADR-030, ADR-037]
+    verdict: adopted-in-v1
+    choose_when:
+      - "Serverless: under ~5 MB/s and a partition count that fits its quota — ShopFlow's flash sale writes 0.71 MB/s"
+      - "Express: more than ~3 Standard brokers' worth of throughput, or scaling events more often than once a quarter"
+    avoid_when: ["Express where a tool needs DeleteRecords or Kafka Streams", "1 500 GiB provisioned for 35.7 GB of retained data (V1's own numbers)"]
+    cost: "Standard: brokers + EBS by the hour, upgrades in maintenance windows; Serverless: cluster-hours + partition-hours + GB in/out; Confluent: per-cluster plans"
+    keeps: "the client (ADR-013) speaks the Kafka protocol to all of them"
+    facts:
+      - claim: "MSK Express brokers have no maintenance windows, run only in 3-AZ clusters, and do not yet fully support the Kafka Streams API"
+        source: https://docs.aws.amazon.com/msk/latest/developerguide/msk-broker-types-express.html
+        checked: 2026-11-27
+      - claim: "MSK Serverless is priced per cluster-hour, partition-hour and data; MSK Provisioned per broker-hour and storage"
+        source: https://aws.amazon.com/compare/msk-and-msk-serverless/
+        checked: 2026-11-27

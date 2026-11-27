@@ -1,0 +1,85 @@
+# Part 30.4 — unit tests for the SLO burn-rate alerts (promtool test rules). Synthetic counters, 1 min apart.
+# Run: promtool test rules infrastructure/observability/tests/slo-test.yml   (npm run check:slo)
+rule_files:
+  - ../slo-rules.yml
+evaluation_interval: 1m
+
+tests:
+  # A. FAST burn: 5 % of checkouts fail (50× the allowed 0.1 %) → page within minutes, the 6 h alert still pending
+  - interval: 1m
+    input_series:
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="2xx"}'
+        values: '0+95x120'
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="5xx"}'
+        values: '0+5x120'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CheckoutAvailabilityBudgetBurn1h
+        exp_alerts: []                                  # pending: `for: 2m`
+      - eval_time: 10m
+        alertname: CheckoutAvailabilityBudgetBurn1h
+        exp_alerts:
+          - exp_labels: { severity: page, slo: checkout-availability, owner: checkout, burn_rate: "14.4" }
+            exp_annotations:
+              summary: "A customer places an order: error budget burning 14.4× too fast (1h and 5m)"
+              description: 'SLI "checkout requests at the edge that did not fail on our side (not 5xx)" — objective 99.9 % over 28d. At this rate the budget lasts 1.9 days.'
+              runbook: docs/ops/runbooks.md#slo-checkout-availability
+      - eval_time: 10m
+        alertname: CheckoutAvailabilityBudgetBurn6h
+        exp_alerts: []                                  # pending until 15 m
+
+  # B. HEALTHY: 0.05 % errors (half the budget rate) → nothing, ever
+  - interval: 1m
+    input_series:
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="2xx"}'
+        values: '0+1999x300'
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="5xx"}'
+        values: '0+1x300'
+    alert_rule_test:
+      - { eval_time: 5h, alertname: CheckoutAvailabilityBudgetBurn1h, exp_alerts: [] }
+      - { eval_time: 5h, alertname: CheckoutAvailabilityBudgetBurn6h, exp_alerts: [] }
+
+  # C. ASYNC outage: the edge is fine (all 202), but no order completes after minute 30 (payment worker down).
+  #    The availability SLO stays silent; the COMPLETION SLO pages.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="2xx"}'
+        values: '0+60x60'
+      - series: 'checkout_orders_placed_total'
+        values: '0+60x60'
+      - series: 'checkout_completion_seconds_bucket{le="60",outcome="confirmed"}'
+        values: '0+60x30 1800x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CheckoutCompletionBudgetBurn1h
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: CheckoutCompletionBudgetBurn1h
+        exp_alerts:
+          - exp_labels: { severity: page, slo: checkout-completion, owner: checkout, burn_rate: "14.4" }
+            exp_annotations:
+              summary: "An accepted order is decided (confirmed, or refused for a customer reason): error budget burning 14.4× too fast (1h and 5m)"
+              description: 'SLI "accepted orders that reach a final state within 60 s, not cancelled by our own timeouts" — objective 99.5 % over 28d. At this rate the budget lasts 1.9 days.'
+              runbook: docs/ops/runbooks.md#slo-checkout-completion
+      - eval_time: 40m
+        alertname: CheckoutAvailabilityBudgetBurn1h
+        exp_alerts: []
+
+  # D. SLOW burn: 4 % of checkouts take > 1 s (4× the allowed 1 %) → a TICKET after an hour, never a page
+  - interval: 1m
+    input_series:
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="2xx"}'
+        values: '0+100x200'
+      - series: 'gateway_request_duration_seconds_bucket{route="orders.checkout",status_class="2xx",le="1"}'
+        values: '0+96x200'
+    alert_rule_test:
+      - { eval_time: 3h, alertname: CheckoutLatencyBudgetBurn1h, exp_alerts: [] }
+      - { eval_time: 3h, alertname: CheckoutLatencyBudgetBurn6h, exp_alerts: [] }
+      - eval_time: 3h
+        alertname: CheckoutLatencyBudgetBurn1d
+        exp_alerts:
+          - exp_labels: { severity: ticket, slo: checkout-latency, owner: checkout, burn_rate: "3" }
+            exp_annotations:
+              summary: "A customer places an order: error budget burning 3× too fast (1d and 2h)"
+              description: 'SLI "checkout requests at the edge answered within 1 s" — objective 99 % over 28d. At this rate the budget lasts 9.3 days.'
+              runbook: docs/ops/runbooks.md#slo-checkout-latency

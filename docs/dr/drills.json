@@ -1,0 +1,105 @@
+{
+  "comment": "Part 37.6 — every recovery drill, newest last. labs/part-37/dr-drill.sh appends lab runs; staging/production GameDays are written by the person who ran them (runbook dr-gameday). tools/check-dr.js reads this file.",
+  "drills": [
+    {
+      "id": "part27-failover",
+      "date": "2026-10-12",
+      "environment": "lab",
+      "scenario": "az",
+      "stores": [
+        "order_db",
+        "payment_db",
+        "inventory_db"
+      ],
+      "result": "pass",
+      "source": "labs/part-27/failover-lab.js",
+      "measured": {
+        "promoteMs": 170,
+        "lostAcknowledgedCommits": 0
+      },
+      "notes": "synchronous standby: 0 acknowledged commits lost after the primary crashed (asynchronous: 6 651 lost)"
+    },
+    {
+      "id": "part27-pitr",
+      "date": "2026-10-12",
+      "environment": "lab",
+      "scenario": "corrupt",
+      "stores": [
+        "order_db",
+        "payment_db",
+        "inventory_db"
+      ],
+      "result": "pass",
+      "source": "labs/part-27/pitr-lab.js",
+      "measured": {
+        "restoreMs": 774,
+        "ordersRecovered": 15000,
+        "ordersExpected": 15000
+      },
+      "notes": "base backup + WAL replay to the moment before DELETE FROM orders (55 MB cluster)"
+    },
+    {
+      "id": "part37-restore-service",
+      "date": "2026-11-26",
+      "environment": "lab",
+      "scenario": "corrupt",
+      "stores": [
+        "order_db"
+      ],
+      "result": "pass",
+      "source": "labs/part-37/restore-service-lab.js",
+      "measured": {
+        "restoreMs": 25,
+        "eventLogReadMs": 680,
+        "lost": 15,
+        "rebuilt": 15,
+        "addressMissing": 15,
+        "sagasBehind": 3,
+        "withoutEventLog": {
+          "lost": 15,
+          "rebuildable": 0,
+          "paid": 12
+        }
+      },
+      "notes": "order_db restored to T while payment_db and inventory_db kept running; reconcile + roll forward from OrderCreated"
+    },
+    {
+      "id": "part37-kafka-broker-loss",
+      "date": "2026-11-26",
+      "environment": "lab",
+      "scenario": "az",
+      "stores": [
+        "kafka"
+      ],
+      "result": "pass",
+      "source": "labs/part-37/kafka-broker-loss-lab.js",
+      "measured": {
+        "events": 3000,
+        "missing": 0,
+        "duplicates": 0,
+        "failedAttempts": 0,
+        "p99AckMs": 255,
+        "maxAckMs": 363
+      },
+      "notes": "kfake: leadership moves, no real replication (see the lab header)"
+    },
+    {
+      "id": "part38-redis-outage",
+      "date": "2026-11-27",
+      "environment": "lab",
+      "scenario": "az",
+      "stores": [
+        "redis"
+      ],
+      "result": "pass",
+      "source": "labs/part-38/failure-lab.js redis",
+      "measured": {
+        "redisDownS": 30,
+        "checkoutsDuringOutage": 120,
+        "failedCheckouts": 0,
+        "p99MsDuringOutage": 28
+      },
+      "notes": "Redis (the gateway's rate-limit store) shut down for 30 s under 4 checkouts/s: every checkout 202, p99 28 ms (baseline 57 ms); the limiter fell back to its per-instance window; reconnect without restart"
+    }
+  ]
+}

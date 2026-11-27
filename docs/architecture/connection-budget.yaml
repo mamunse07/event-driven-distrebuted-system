@@ -1,0 +1,20 @@
+# Part 38.10 — PostgreSQL connections are a budget shared by EVERY pod of EVERY process type on one instance.
+# Checked by tools/check-connection-budget.js against the rendered production manifests (CI):
+#   per pod      = DATABASE_POOL_MAX (container env, else the service's config default)   ·   per Job = 1
+#   pods         = HPA maxReplicas (else replicas) + rolling-update maxSurge (a deploy runs old AND new pods)
+#   max_connections (RDS PostgreSQL default) = LEAST(DBInstanceClassMemory / 9 531 392, 5 000); the memory
+#   left for PostgreSQL is less than the class's nominal GiB, so `os_reserve_percent` is taken off first.
+#   Measure it once per class (SHOW max_connections) and write it as max_connections_measured.
+version: 1
+limit_percent: 80                 # ADR-023: the direct total stays under 80 % of max_connections
+reserved_connections: 13          # rds_superuser_reserved_connections 3 + people/tools (psql, reconcile, migrations by hand) 10
+instances:
+  core:                           # production Multi-AZ DB cluster (modules/data-stores aws_rds_cluster.core)
+    instance_class: db.m6gd.large
+    memory_gib: 8
+    os_reserve_percent: 10
+    databases: [order, inventory, payment]
+services:                         # workload name prefix → database
+  order-service: order
+  inventory-service: inventory
+  payment-service: payment

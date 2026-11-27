@@ -1,0 +1,247 @@
+# Part 32.1–32.5 — order-service: a migration Job, the API (HTTP, autoscaled) and the worker (saga, outbox,
+# consumers). One image, three roles (Part 31.1). Secret `order-service` (keys below) comes from the overlay.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: order-service }
+automountServiceAccountToken: false
+---
+# 32.3: schema migrations run ONCE per release, before the new pods are ready (Part 28: the app refuses an old
+# schema — `assertMigrated` keeps new pods un-ready until this Job has finished). A Job's pod template is
+# immutable: the pipeline deletes the finished Job and applies the new one each release (Part 35).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: order-migrate
+  labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: migration }
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: migration }
+    spec:
+      restartPolicy: Never
+      serviceAccountName: order-service
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000                         # the Secret's files (0440) are group-readable for uid 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: shopflow/order-service
+          args: ["src/adapters/persistence/migrate.js"]
+          env:
+            - { name: DATABASE_URL_FILE, value: /run/secrets/shopflow/database-url }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets/shopflow, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            - { name: feature-flags, mountPath: /etc/shopflow/flags, readOnly: true }   # a DIRECTORY mount: updates arrive
+      volumes:
+        - name: secrets
+          secret: { secretName: order-service, defaultMode: 0440 }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+        - name: feature-flags
+          configMap: { name: feature-flags }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service-api
+  labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api, track: stable }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      serviceAccountName: order-service
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: shopflow/order-service
+          args: ["src/api.js"]
+          ports:
+            - { name: http, containerPort: 3000 }
+            - { name: metrics, containerPort: 9464 }
+          envFrom: [{ configMapRef: { name: shopflow-common } }]
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: DATABASE_URL_FILE, value: /run/secrets/shopflow/database-url }
+            - { name: PAYMENT_TOKEN_KEY_FILE, value: /run/secrets/shopflow/payment-token-key }
+            - { name: PAYMENT_TOKEN_STORAGE, value: encrypted }
+            - { name: RABBITMQ_URL_FILE, value: /run/secrets/shopflow/rabbitmq-url }
+            - { name: SERVICE_CLIENT_SECRET_FILE, value: /run/secrets/shopflow/service-client-secret }
+            - { name: AUTH_TOKEN_URL, value: "http://auth-service:3001/oauth/token" }
+            - { name: PRODUCT_SERVICE_URL, value: "http://product-service:3002" }
+            - { name: REDIS_URL, value: "redis://redis:6379" }
+            - { name: FEATURE_FLAGS_FILE, value: /etc/shopflow/flags/feature-flags.json }   # Part 35.6
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:                      # the process, never its dependencies (Part 25)
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:                     # database reachable, schema migrated, not shutting down
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets/shopflow, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: secrets
+          secret: { secretName: order-service, defaultMode: 0440 }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-service-worker
+  labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: worker }
+spec:
+  replicas: 2                                 # outbox: one leader at a time (Part 26); consumers share the work
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: worker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: worker, track: stable }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "9464" }
+    spec:
+      serviceAccountName: order-service
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: shopflow/order-service
+          args: ["src/worker.js"]
+          ports:
+            - { name: health, containerPort: 3100 }
+            - { name: metrics, containerPort: 9464 }
+          envFrom: [{ configMapRef: { name: shopflow-common } }]
+          env:
+            - { name: PORT, value: "3000" }
+            - { name: DATABASE_URL_FILE, value: /run/secrets/shopflow/database-url }
+            - { name: PAYMENT_TOKEN_KEY_FILE, value: /run/secrets/shopflow/payment-token-key }
+            - { name: PAYMENT_TOKEN_STORAGE, value: encrypted }
+            - { name: RABBITMQ_URL_FILE, value: /run/secrets/shopflow/rabbitmq-url }
+            - { name: SERVICE_CLIENT_SECRET_FILE, value: /run/secrets/shopflow/service-client-secret }
+            - { name: AUTH_TOKEN_URL, value: "http://auth-service:3001/oauth/token" }
+            - { name: PRODUCT_SERVICE_URL, value: "http://product-service:3002" }
+            - { name: REDIS_URL, value: "redis://redis:6379" }
+            - { name: WORKER_HEALTH_PORT, value: "3100" }
+          resources:
+            requests: { cpu: 100m, memory: 192Mi }
+            limits: { memory: 384Mi }
+          startupProbe:
+            httpGet: { path: /health/live, port: health }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health/live, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:                     # a worker gets no traffic from a Service; readiness = "can work"
+            httpGet: { path: /health/ready, port: health }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets/shopflow, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: secrets
+          secret: { secretName: order-service, defaultMode: 0440 }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order-service-api
+  labels: { app.kubernetes.io/name: order-service }
+spec:
+  selector: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api }
+  ports: [{ name: http, port: 3000, targetPort: http }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: order-service-api }
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: api }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: order-service-worker }
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: order-service, app.kubernetes.io/component: worker }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: order-service-api }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: order-service-api }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+  behavior:
+    scaleUp: { stabilizationWindowSeconds: 0 }
+    scaleDown: { stabilizationWindowSeconds: 300 }

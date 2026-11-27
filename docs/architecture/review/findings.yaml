@@ -1,0 +1,250 @@
+# Part 43.1 — Principal Engineer review of ShopFlow V1: the findings register.
+# Every finding is MEASURED (the "measured" line must carry a number) and points at evidence that must exist.
+# Checked by tools/review.js (CI-free on purpose: a review is a decision document, the checks keep it honest):
+#   - kinds: bottleneck · risk · smell · over-engineering · under-engineering · stale-record
+#   - severity: launch-blocker (must be done before production traffic) · high · medium · low
+#   - a launch-blocker needs an owner and a done_when that a person can verify
+#   - over-/under-engineering findings name a maturity pattern; the set must equal what tools/maturity.js reports
+#   - v2: what Version 2 (ADR-037) does with the finding: removes | reduces | keeps | n/a
+version: 1
+reviewed: 2026-11-27
+inputs:          # what was read; every tool was run on the day of the review
+  - tools/maturity.js
+  - tools/check-adrs.js
+  - tools/check-dr.js
+  - tools/architecture-smells.js
+  - tools/capacity.js
+  - tools/check-connection-budget.js
+  - docs/postmortems/2026-10-13-lab-payment-worker-outage.md
+  - docs/postmortems/2026-11-27-lab-saga-partition-poison.md
+  - docs/adr/reviews/2026-11-27.md
+
+findings:
+  # ── launch blockers ──────────────────────────────────────────────────────────────────────────────────────
+  - id: F-01
+    title: "No production path from an alert to a person"
+    kind: risk
+    severity: launch-blocker
+    part: "30, 32.6"
+    evidence: [infrastructure/k8s/monitoring/alertmanager.yml, infrastructure/k8s/overlays/production/kustomization.yaml, infrastructure/terraform/modules/eks/main.tf]
+    measured: "13 alert rules + 16 SLO burn-rate rules; receivers: 2 lab webhooks; production receivers: 0 — the production overlay deploys no Prometheus/Alertmanager and Terraform leaves the add-ons out of scope"
+    action: "Managed Prometheus (AMP) + Alertmanager routing (the same alertmanager.yml routes) to PagerDuty/Opsgenie and the issue tracker, in Terraform; an end-to-end test page every week"
+    done_when: "a synthetic severity=page alert raised in staging reaches the on-call phone, and the time from firing to phone is recorded"
+    owner: platform
+    status: open
+    v2: keeps
+
+  - id: F-02
+    title: "No recovery objective has ever been met against a clock"
+    kind: risk
+    severity: launch-blocker
+    part: "37, 38"
+    evidence: [docs/dr/catalog.yaml, docs/dr/drills.json, tools/check-dr.js]
+    measured: "33 objectives: 0 time-proven, 8 proven in a lab only, 25 never drilled (check:dr)"
+    action: "Staging GameDay: PITR restore of order_db and payment_db (scenario corrupt, RTO 2 h) and the single-service reconcile, timed; results into drills.json"
+    done_when: "check:dr reports at least 2 tier-1 objectives time-proven, each inside its RTO"
+    owner: platform
+    status: open
+    v2: reduces        # V2 has 4 stores instead of 11 (docs/architecture/v2.md)
+
+  - id: F-03
+    title: "One malformed reply stops every checkout on its partition"
+    kind: risk
+    severity: launch-blocker
+    part: "39.2"
+    evidence: [docs/postmortems/2026-11-27-lab-saga-partition-poison.md, tools/kafka-skip.js, docs/adr/ADR-035-failure-handling-baseline.md]
+    measured: "1 PaymentSucceeded without paymentId blocked its partition; postmortem action items 3 (alert) and 5 (find the producer path) of 6 are open"
+    action: "A strict contract test on every producer path of the saga's replies; a poison alert on the reply topics routed with the completion SLO's urgency"
+    done_when: "the contract test fails on each producer path when paymentId is removed, and a promtool test shows the alert firing within 2 minutes of a poison record"
+    owner: checkout
+    status: open
+    v2: reduces        # V2's replies travel on RabbitMQ with a DLQ per queue: a poison message parks, it does not block
+
+  # ── high ─────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: F-04
+    title: "Hot SKU: the flash-sale plan exceeds the measured ceiling of one stock row"
+    kind: bottleneck
+    severity: high
+    part: "27.5, 40"
+    evidence: [docs/architecture/database.md, tools/capacity.js]
+    measured: "capacity: 167 stock-row updates/s on one SKU (flash sale, worst case); lab ceiling through the real handler: 165/s at p99 1 030 ms; the documented trigger for buckets (> 100 reservations/s on one SKU) is met by the plan's own number"
+    action: "Before the first flash sale: stock buckets for SKUs flagged 'flash' (8 buckets measured 1 596/s in the lab), or a per-SKU admission queue; load test with the sale's real SKU list"
+    done_when: "a staging load test at 167 reservations/s on one SKU keeps reservation p99 under 200 ms"
+    owner: inventory
+    status: open
+    v2: keeps          # a row lock is a row lock in a monolith too
+
+  - id: F-05
+    title: "Payment throughput is bounded by in-flight ÷ PSP latency, and nobody knows the latency"
+    kind: bottleneck
+    severity: high
+    part: "38.5"
+    evidence: [infrastructure/k8s/base/payment-service.yaml, services/payment-service/src/config.js, docs/ops/runbooks.md]
+    measured: "2 worker pods × prefetch 10 = 20 payments in flight, no HPA on the worker; 83.3 orders/s (flash sale) needs PSP latency ≤ 240 ms; PayFast's latency and rate limit are not in any document"
+    action: "Get PayFast's latency percentiles and rate limit in the contract; size the workers for the flash sale (or scale on queue depth); load test against the PSP sandbox"
+    done_when: "a load test at 83 payments/s against the sandbox holds the payment queue age under 30 s"
+    owner: payments
+    status: open
+    v2: keeps
+
+  - id: F-06
+    title: "Checkout fails whenever product-service fails"
+    kind: risk
+    severity: high
+    part: "30 (postmortem B), 21, 25"
+    evidence: [docs/postmortems/2026-10-13-lab-payment-worker-outage.md, docs/adr/ADR-021-resilience-policy.md]
+    measured: "lab: 30 s of product-service 500s → order API 5xx ratio 1 for the whole window (ADR-021: no cached prices, checkout never degrades)"
+    action: "V2: pricing as a module of core — prices computed in process, no network call on the checkout path"
+    done_when: "a chaos experiment that kills the catalogue read path leaves checkout availability above its SLO"
+    owner: checkout
+    status: open
+    v2: removes
+
+  - id: F-07
+    title: "Undecided: what a payment outage longer than the 15-minute timeout does to the customer"
+    kind: risk
+    severity: high
+    part: "30 (postmortem action 4), 38.5"
+    evidence: [docs/postmortems/2026-10-13-lab-payment-worker-outage.md, docs/architecture/checkout-saga.md]
+    measured: "saga PAYMENT deadline 15 min, then CANCELLING; postmortem action 4 open for 45 days (due 2026-10-27); the runbook says only 'consider the checkout banner'"
+    action: "A product decision (cancel vs keep waiting with a notice), written into the saga's timeout table and the runbook"
+    done_when: "checkout-saga.md and the payment-psp runbook state the decision and the customer message"
+    owner: checkout + product
+    status: open
+    v2: keeps
+
+  # ── medium ───────────────────────────────────────────────────────────────────────────────────────────────
+  - id: F-08
+    title: "No cause alert for a failing synchronous dependency except the PSP"
+    kind: risk
+    severity: medium
+    part: "30 (postmortem action 3), 25"
+    evidence: [packages/resilience/src/circuit.js, infrastructure/observability/alerts.yml]
+    measured: "1 circuit with a metric and an alert (psp_circuit_open); the HTTP client's circuits expose 0 metrics (onStateChange exists, nothing subscribes)"
+    action: "dependency_requests_total{dependency,outcome} and a circuit-state gauge in the resilient HTTP client; a ticket alert 'circuit open > 1 m'"
+    done_when: "a promtool test fires the ticket for the product-service circuit"
+    owner: platform
+    status: open
+    v2: reduces        # V2 has no synchronous call on the checkout path
+
+  - id: F-09
+    title: "The reason given for a separate search service is not in the code"
+    kind: smell
+    severity: medium
+    part: "19, 42.2"
+    evidence: [services/search-service/src/adapters/store/mongo-store.js, docs/architecture/catalog.yaml]
+    measured: "search_db is MongoDB, the same engine as product_db; queries are case-insensitive $regex per word: 0 stemming, 0 relevance ranking, no index for the word match"
+    action: "V2: search as a module of core on PostgreSQL full-text (german/french/english configurations); OpenSearch only on Part 44.4's triggers"
+    done_when: "the catalogue's search moves to tsvector with one configuration per shop language, and the projection test still passes"
+    owner: catalogue
+    status: open
+    v2: removes
+
+  - id: F-10
+    title: "PgBouncer, a decided part of the database baseline, is not deployed"
+    kind: risk
+    severity: medium
+    part: "27, 38.10"
+    evidence: [docs/adr/ADR-023-database-scaling-baseline.md, docs/architecture/connection-budget.yaml]
+    measured: "196 of 811 connections at the worst moment; headroom 452 under the 80 % limit of 648"
+    action: "deploy it before headroom falls below one HPA's worth of pods (ADR-036), or drop it in V2 if core's pool fits"
+    done_when: "check:connections shows the pooler, or V2's budget fits without one"
+    owner: platform
+    status: open
+    v2: reduces        # 3 services instead of 9 — far fewer pools
+
+  - id: F-11
+    title: "The clock-skew guard confuses round-trip latency with skew"
+    kind: smell
+    severity: medium
+    part: "26, 39.6"
+    evidence: [docs/adr/ADR-022-time-and-leadership.md, docs/adr/reviews/2026-11-27.md]
+    measured: "lab 39.6: 1 leadership skip caused by latency, 0 by clock skew"
+    action: "subtract RTT/2 in the guard (exercise 39.6.2) before trusting ADR-022's NTP trigger"
+    done_when: "the guard's test with 200 ms of injected latency and 0 ms of skew does not skip"
+    owner: platform
+    status: open
+    v2: keeps
+
+  # ── low ──────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: F-12
+    title: "The DR catalogue protects a store that does not exist"
+    kind: smell
+    severity: low
+    part: "37, 41"
+    evidence: [docs/dr/catalog.yaml, docs/adr/ADR-002-postgresql-and-mongodb.md]
+    measured: "notification_db (mongodb) declared with 3 scenarios; notification-service keeps its log in memory"
+    action: "decided by V2: notification becomes a worker of core with its log in core_db"
+    done_when: "docs/dr/catalog.yaml lists only stores that a service opens"
+    owner: platform
+    status: open
+    v2: removes
+
+  - id: F-13
+    title: "The consumer library logs a full stack per redelivery"
+    kind: smell
+    severity: low
+    part: "39.2"
+    evidence: [docs/postmortems/2026-11-27-lab-saga-partition-poison.md]
+    measured: "Part 39.2: the same stack logged once per redelivery of 1 record (postmortem action 4)"
+    action: "one line per redelivery, the stack once per record"
+    done_when: "a test with 5 redeliveries produces 1 stack trace"
+    owner: platform
+    status: open
+    v2: keeps
+
+  - id: F-14
+    title: "A postmortem's action table said 'open' for work done 2 Parts later"
+    kind: stale-record
+    severity: low
+    part: "30, 32"
+    evidence: [docs/postmortems/2026-10-13-lab-payment-worker-outage.md, infrastructure/k8s/base/payment-service.yaml, infrastructure/k8s/monitoring/alertmanager.yml]
+    measured: "2 of 6 items marked open were done in Part 32 (worker replicas 2 + PDB; Alertmanager page/ticket routing)"
+    action: "corrected in this review; action items get a 'verified by' column"
+    done_when: "the table shows both as done with their evidence"
+    owner: checkout
+    status: done
+    v2: n/a
+
+  # ── over-/under-engineering (must equal tools/maturity.js) ───────────────────────────────────────────────
+  - id: F-15
+    title: "Service per bounded context for one team"
+    kind: over-engineering
+    pattern: service-boundaries
+    severity: medium
+    part: "40.12, 42.2"
+    evidence: [docs/architecture/maturity.yaml, tools/architecture-smells.js]
+    measured: "built level 3, needed 2; 10 services in the catalogue, 1 team; lockstep: 5 services' code changed together since 8b4017b"
+    action: "V2: core (modular monolith) + payment-service"
+    done_when: "maturity: service-boundaries v2 = needed"
+    owner: architecture
+    status: open
+    v2: removes
+
+  - id: F-16
+    title: "Two brokers at 0.71 MB/s"
+    kind: over-engineering
+    pattern: messaging
+    severity: medium
+    part: "40.14, 42.4"
+    evidence: [docs/architecture/maturity.yaml, docs/adr/ADR-001-kafka-and-rabbitmq.md]
+    measured: "Kafka 0.71 MB/s and RabbitMQ 333 msg/s at the flash sale; 2 broker runbooks, 2 DR objectives sets"
+    action: "V2: RabbitMQ only; search rebuilds from core's tables instead of a Kafka replay"
+    done_when: "maturity: messaging v2 = needed"
+    owner: architecture
+    status: open
+    v2: removes
+
+  - id: F-17
+    title: "Kubernetes for 5 workloads and 2 part-time platform people"
+    kind: over-engineering
+    pattern: delivery-and-platform
+    severity: medium
+    part: "40.13, 42.11"
+    evidence: [docs/architecture/maturity.yaml, docs/adr/ADR-007-kubernetes-vs-ecs.md]
+    measured: "5 production workloads; ADR-007's trigger is < 5 for 6 months; EKS control plane $0.10/h, $0.60/h in extended support"
+    action: "V2: ECS Fargate; the images and the 12-factor configuration move unchanged"
+    done_when: "maturity: delivery-and-platform v2 = needed"
+    owner: platform
+    status: open
+    v2: removes

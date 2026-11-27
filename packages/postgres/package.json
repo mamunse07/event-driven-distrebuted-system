@@ -1,0 +1,21 @@
+{
+  "name": "@shopflow/postgres",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PostgreSQL infrastructure shared by ShopFlow services: pool, unit of work, migrator (extracted in Part 10 — third copy)",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shopflow/observability": "*",
+    "node-pg-migrate": "^9.0.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "vitest": "^5.0.3"
+  }
+}

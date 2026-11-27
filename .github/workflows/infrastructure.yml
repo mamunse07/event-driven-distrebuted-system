@@ -1,0 +1,139 @@
+# Part 35.4 (with Part 34) — Terraform/OpenTofu in the pipeline.
+#   pull request touching infrastructure/terraform/**  → plan staging and production; the plans go into the
+#                                                        run summary for the review (no apply)
+#   push to main                                       → plan → [approval] → apply THAT plan; staging first
+#   every day 05:17 UTC                                → drift: plan -refresh-only; changes = a failed run (alert)
+# One stack at a time (concurrency per environment): the S3 lock file would refuse a second run anyway.
+name: infrastructure
+
+on:
+  pull_request:
+    paths: ["infrastructure/terraform/**", ".github/workflows/infrastructure.yml"]
+  push:
+    branches: [main]
+    paths: ["infrastructure/terraform/**", ".github/workflows/infrastructure.yml"]
+  schedule:
+    - cron: "17 5 * * *"
+
+permissions:
+  contents: read
+
+env:
+  TOFU_VERSION: 1.13.2
+  AWS_REGION: eu-central-1
+
+jobs:
+  plan:
+    strategy:
+      max-parallel: 1
+      matrix:
+        environment: [staging, production]
+    runs-on: ubuntu-24.04
+    environment: ${{ matrix.environment }}-plan    # read-only role: may plan, may read state, may not change AWS
+    concurrency: tofu-${{ matrix.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/${{ matrix.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.TOFU_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: tofu init -input=false -backend-config=backend.hcl
+      - name: Drift check (schedule)
+        if: github.event_name == 'schedule'
+        run: |
+          set +e
+          tofu plan -refresh-only -input=false -no-color -detailed-exitcode > drift.txt
+          code=$?
+          { echo "### Drift: ${{ matrix.environment }}"; echo '```'; tail -n 60 drift.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$code" -eq 0 ] || { echo "::error::drift in ${{ matrix.environment }} (exit $code) — someone changed AWS outside Terraform"; exit 1; }
+      - name: Plan
+        if: github.event_name != 'schedule'
+        run: |
+          tofu plan -input=false -no-color -out=tfplan | tee plan.txt
+          { echo "### Plan: ${{ matrix.environment }}"; echo '```'; grep -E '^(Plan:|No changes|  # .* will be (destroyed|replaced))' plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if grep -qE 'will be destroyed|must be replaced' plan.txt; then
+            echo "::warning::this plan DESTROYS or REPLACES resources — read it before approving the apply"
+          fi
+      - name: Keep the saved plan for the apply job (1 day; it may contain sensitive values)
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-${{ matrix.environment }}
+          path: infrastructure/terraform/environments/${{ matrix.environment }}/tfplan
+          retention-days: 1
+
+  apply-staging:
+    if: github.event_name == 'push'
+    needs: plan
+    runs-on: ubuntu-24.04
+    environment: staging-infra     # required reviewers: they approve the plan they saw in the run summary
+    concurrency: tofu-staging
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan-staging
+          path: infrastructure/terraform/environments/staging
+      - run: tofu init -input=false -backend-config=backend.hcl
+      - name: Apply exactly the reviewed plan (a stale plan is refused by tofu itself)
+        run: tofu apply -input=false -no-color tfplan
+
+  apply-production:
+    if: github.event_name == 'push'
+    needs: apply-staging
+    runs-on: ubuntu-24.04
+    environment: production-infra  # only after staging applied the same commit
+    concurrency: tofu-production
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.TOFU_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfplan-production
+          path: infrastructure/terraform/environments/production
+      - run: tofu init -input=false -backend-config=backend.hcl
+      - name: Apply exactly the reviewed plan (a stale plan is refused by tofu itself)
+        run: tofu apply -input=false -no-color tfplan

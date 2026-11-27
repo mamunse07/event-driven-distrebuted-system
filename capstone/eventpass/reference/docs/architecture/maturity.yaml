@@ -1,0 +1,37 @@
+# EventPass — where the reference answer stands on ShopFlow's maturity model (Part 42). The levels, "when not" and
+# move-up triggers come from ShopFlow's file (`extends`); this file gives EventPass's scale and, per pattern, the
+# level the design builds and the level EventPass's numbers need. Checked by tools/maturity.js (via capstone-check).
+version: 1
+extends: docs/architecture/maturity.yaml
+scale:
+  orders_per_s_peak: 3.7           # the busiest day's average (capacity.js); an on-sale is gated to 20/s by the waiting room
+  orders_per_s_flash_sale: 20
+  teams: 3
+  platform_people: 3
+patterns:
+  - id: service-boundaries
+    system: { built: 3, needed: 3, evidence: [docs/adr/ADR-001-boundaries-follow-teams-and-load.md, docs/architecture/catalog.yaml],
+              notes: "a deployable per TEAM area (commerce-core holds 6 contexts of one team) plus 2 measured splits" }
+  - id: communication
+    system: { built: 2, needed: 2, evidence: [docs/architecture/catalog.yaml] }
+  - id: messaging
+    system: { built: 2, needed: 2, evidence: [docs/adr/ADR-004-one-broker-rabbitmq.md] }
+  - id: consistency
+    system: { built: 3, needed: 3, evidence: [docs/adr/ADR-003-seat-holds-in-one-transaction.md],
+              notes: "one remote step (payment); holds and orders in one local transaction" }
+  - id: read-models
+    system: { built: 2, needed: 2, evidence: [docs/architecture/catalog.yaml] }
+  - id: resilience
+    system: { built: 2, needed: 2, evidence: [docs/adr/ADR-002-waiting-room-and-admission-tokens.md],
+              notes: "the waiting room is admission control: the on-sale's load shedding, made fair" }
+  - id: data-scaling
+    system: { built: 2, needed: 2, evidence: [docs/adr/ADR-006-platform-and-recovery.md, capacity.js] }
+  - id: edge-and-identity
+    system: { built: 3, needed: 3, evidence: [docs/adr/ADR-006-platform-and-recovery.md],
+              notes: "3 client types (web, app, partner API) → a managed IdP; signed admission and ticket tokens verified at the edge and the gate" }
+  - id: observability
+    system: { built: 2, needed: 2, evidence: [docs/architecture/slos.yaml, capacity.js] }
+  - id: delivery-and-platform
+    system: { built: 1, needed: 1, evidence: [docs/adr/ADR-006-platform-and-recovery.md] }
+  - id: disaster-recovery
+    system: { built: 2, needed: 2, evidence: [docs/adr/ADR-006-platform-and-recovery.md, docs/adr/ADR-005-offline-capable-entry.md] }

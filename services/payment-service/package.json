@@ -1,0 +1,36 @@
+{
+  "name": "@shopflow/payment-service",
+  "version": "0.38.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start:worker": "node --import @shopflow/observability/register src/worker.js",
+    "dev:worker": "node --import @shopflow/observability/register --env-file=.env --watch src/worker.js",
+    "migrate": "node --env-file=.env src/adapters/persistence/migrate.js",
+    "test": "vitest run",
+    "start:api": "node --import @shopflow/observability/register src/api.js",
+    "dev:api": "node --import @shopflow/observability/register --env-file=.env --watch src/api.js"
+  },
+  "dependencies": {
+    "@shopflow/messaging": "1.2.0",
+    "@shopflow/observability": "*",
+    "@shopflow/postgres": "1.1.0",
+    "@shopflow/resilience": "1.1.0",
+    "@shopflow/service-kit": "1.1.0",
+    "amqplib": "^2.2.0",
+    "express": "^5.2.1",
+    "helmet": "^8.3.0",
+    "pg": "^8.23.1",
+    "uuid": "^14.0.2",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@onify/fake-amqplib": "^3.7.0",
+    "@shopflow/contracts": "1.2.0",
+    "vitest": "^5.0.3",
+    "supertest": "^7.3.1"
+  }
+}

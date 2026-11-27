@@ -1,0 +1,124 @@
+# Appendix B — what each directory is, and which files are the sources of truth.
+# tools/source-tree.js turns this into docs/reference/source-tree.md and fails when:
+#   - a directory of the repository (down to depth 2) has no description here — an undocumented directory
+#   - a described path does not exist any more
+#   - a source of truth, or the tool that checks or generates from it, does not exist
+# `*` in a key matches one path segment (labs/part-*).
+version: 1
+
+describe:
+  .github: "GitHub configuration"
+  .github/workflows: "CI (ci.yml), deployment (deploy.yml → deploy-environment.yml), infrastructure (infrastructure.yml) — ADR-031"
+  capstone: "Appendix C: the capstone challenge — a different domain, checked with ShopFlow's own tools"
+  capstone/eventpass: "EventPass (EU concert ticketing): the brief and rubric (README.md) and the reference answer (reference/)"
+  docs: "everything a person reads; the machine-readable parts are sources of truth (below)"
+  docs/adr: "37 architecture decision records, their generated index (README.md), TEMPLATE.md and the six-monthly reviews"
+  docs/api: "OpenAPI document of the public order API (ADR-033)"
+  docs/architecture: "the architecture as files: catalog, maturity, review findings, alternatives, V2, and one document per concern"
+  docs/dr: "recovery objectives per store and scenario (catalog.yaml) and the drill evidence (drills.json) — ADR-034"
+  docs/ops: "runbooks (one per SLO and cause alert), DR runbooks, incident response"
+  docs/postmortems: "blameless postmortems of the lab incidents (Part 30, Part 39)"
+  docs/reference: "Appendices A, B, D, E: the generated project reference, source tree, glossary and version matrix, with their sources (tree.yaml, glossary.yaml, support.yaml)"
+  infrastructure: "how ShopFlow runs: locally, on Kubernetes, on AWS, and how it is observed"
+  infrastructure/docker: "Docker Compose for the lab (infrastructure, Kafka cluster, the services), local secrets generator, PostgreSQL init"
+  infrastructure/k8s: "Kustomize base, overlays lab/staging/production, the lab monitoring stack — ADR-028"
+  infrastructure/observability: "Prometheus config, SLOs (slos.yaml → slo-rules.yml), cause alerts, RED/USE rules, Loki, promtool tests"
+  infrastructure/terraform: "OpenTofu/Terraform: bootstrap, environments (one state each), modules with tests, IAM policies — ADR-030"
+  labs: "the experiments behind the numbers in the book, one directory per Part; never imported by services"
+  labs/part-*: "the labs of that Part (the numbers its chapters quote)"
+  labs/support: "shared lab helpers: start the ShopFlow stack, drive a Kubernetes lab cluster"
+  load: "load tests"
+  load/k6: "k6 checkout scenarios (steady, stages) and the summary script"
+  packages: "shared libraries — infrastructure code only, never business rules (Part 40.8: shared library abuse)"
+  packages/cache: "Redis client, fail-open cache with single-flight and stale-if-error, rate limiter — ADR-006"
+  packages/contracts: "JSON Schemas of every event and command, the lock file, compatibility, consumer guard, upcasters, pacts — ADR-015"
+  packages/feature-flags: "OpenFeature provider over flags-as-files — ADR-032"
+  packages/messaging: "envelope, outbox and publisher, inbox, Kafka (producer, consumer, retry topics, DLT, lag), RabbitMQ (topology, retry, DLQ)"
+  packages/observability: "OpenTelemetry tracing, prom-client metrics, log context, messaging propagation — ADR-025"
+  packages/postgres: "pool, migrations runner, replica reader, TLS, clock"
+  packages/resilience: "deadline, retry budget, backoff, circuit breaker, bulkhead, load shedder, resilient HTTP client — ADR-021"
+  packages/service-kit: "service bootstrap: config, logging, health endpoints, graceful shutdown, healthcheck binary"
+  services: "one directory per bounded context that is built; each must be in docs/architecture/catalog.yaml (rule R11)"
+  services/api-gateway: "thin edge: routes, JWT verification, rate limits, deprecation headers — ADR-010"
+  services/auth-service: "identity: register, login, rotating refresh tokens, ES256 keys and JWKS, client credentials — ADR-019"
+  services/inventory-service: "stock as a ledger (stock_movements), reservations, the saga's inventory commands — ADR-009"
+  services/notification-service: "email/SMS worker on RabbitMQ; delivery log in memory (review F-12)"
+  services/order-service: "orders, the checkout saga orchestrator, idempotency keys, order timeline — ADR-016, ADR-018"
+  services/payment-service: "payments against PayFast: circuit, webhooks (HMAC), reconciliation, token sealing"
+  services/product-service: "catalogue on MongoDB, product cache, internal price API"
+  services/reporting-service: "analytics read model (order_facts, daily_sales) from order events — ADR-008"
+  services/search-service: "search read model from product and stock events (MongoDB, $regex — review F-09)"
+  tools: "repository tools: checks that run in CI, operational commands, generators (npm run …)"
+  tools/ci: "pinned tool installer, deploy, smoke test, RDS CA fetch — used by the workflows"
+  tools/dr: "post-restore reconciliation of orders (ADR-034)"
+  tools/incident: "builds the incident packs of Part 39"
+  tools/kafka-test-cluster: "a 3-broker Kafka-protocol test cluster for CI (Go)"
+  tools/test: "the tests of the tools themselves (npm run test:tools)"
+
+sources_of_truth:
+  - file: docs/architecture/catalog.yaml
+    what: "services, owners, databases, events, topics, commands"
+    used_by: [tools/check-architecture.js, tools/check-dr.js, tools/reference.js, tools/architecture-smells.js]
+  - file: packages/contracts/schemas
+    what: "payload contracts of every event and command"
+    used_by: [tools/contracts-lock.js, tools/check-architecture.js]
+  - file: packages/contracts/schemas.lock.json
+    what: "the published shape of each contract version (compatibility gate)"
+    used_by: [tools/contracts-lock.js]
+  - file: docs/api/order-service.openapi.yaml
+    what: "the public order API"
+    used_by: [tools/api-diff.js]
+  - file: services/api-gateway/src/routes.js
+    what: "every public route and its edge policy"
+    used_by: [services/api-gateway/src/app.js, tools/reference.js]
+  - file: infrastructure/observability/slos.yaml
+    what: "the four SLOs and burn-rate alert policy"
+    used_by: [tools/slo-rules.js, tools/error-budget.js, tools/reference.js]
+  - file: infrastructure/observability/alerts.yml
+    what: "cause alerts and their runbooks"
+    used_by: [tools/check-runbooks.js, tools/reference.js]
+  - file: docs/dr/catalog.yaml
+    what: "recovery objectives per store and scenario"
+    used_by: [tools/check-dr.js, tools/reference.js]
+  - file: docs/dr/drills.json
+    what: "evidence: every recovery drill"
+    used_by: [tools/check-dr.js]
+  - file: docs/architecture/connection-budget.yaml
+    what: "PostgreSQL connection limits per instance"
+    used_by: [tools/check-connection-budget.js]
+  - file: infrastructure/k8s/base/flags/feature-flags.json
+    what: "feature flags with owner, type and expiry"
+    used_by: [tools/check-flags.js, infrastructure/k8s/base/kustomization.yaml]   # mounted as a file; services read FEATURE_FLAGS_FILE
+  - file: docs/adr
+    what: "architecture decisions"
+    used_by: [tools/check-adrs.js]
+  - file: docs/architecture/maturity.yaml
+    what: "built / needed / V2 level per pattern"
+    used_by: [tools/maturity.js, tools/review.js, tools/reference.js]
+  - file: docs/architecture/review/findings.yaml
+    what: "the architecture review's measured findings"
+    used_by: [tools/review.js]
+  - file: docs/architecture/alternatives.yaml
+    what: "alternative technologies with dated facts"
+    used_by: [tools/alternatives.js]
+  - file: docs/reference/tree.yaml
+    what: "directory descriptions and this list"
+    used_by: [tools/source-tree.js]
+  - file: docs/reference/support.yaml
+    what: "where each version is pinned, and its vendor's support date with source and check date"
+    used_by: [tools/versions.js]
+  - file: docs/reference/glossary.yaml
+    what: "terms, Bangla explanations, where to see them, confusable pairs"
+    used_by: [tools/glossary.js]
+  - file: infrastructure/docker/postgres/init/01-create-service-databases.sh
+    what: "the PostgreSQL databases and login roles of the lab"
+    used_by: [tools/check-architecture.js]
+
+generated:   # never edit these by hand — edit the source and run the generator
+  - { file: infrastructure/observability/slo-rules.yml, from: infrastructure/observability/slos.yaml, by: tools/slo-rules.js }
+  - { file: docs/adr/README.md, from: docs/adr, by: tools/check-adrs.js }
+  - { file: docs/reference/README.md, from: "the sources above", by: tools/reference.js }
+  - { file: docs/reference/source-tree.md, from: docs/reference/tree.yaml, by: tools/source-tree.js }
+  - { file: docs/reference/glossary.md, from: docs/reference/glossary.yaml, by: tools/glossary.js }
+  - { file: docs/reference/versions.md, from: docs/reference/support.yaml, by: tools/versions.js }
+  - { file: packages/contracts/schemas.lock.json, from: packages/contracts/schemas, by: tools/contracts-lock.js }

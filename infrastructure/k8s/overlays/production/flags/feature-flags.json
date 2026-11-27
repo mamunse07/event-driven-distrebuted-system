@@ -1,0 +1,26 @@
+{
+  "flags": {
+    "checkout.require-expected-total": {
+      "description": "Reject orders without expectedTotalAmount (price protection becomes mandatory). Release toggle: remove once 100 % everywhere and the API rule is documented (Part 36).",
+      "owner": "checkout",
+      "type": "release",
+      "expires": "2027-02-28",
+      "state": "ENABLED",
+      "variants": {
+        "on": true,
+        "off": false
+      },
+      "defaultVariant": "off",
+      "rollout": {
+        "variant": "on",
+        "percentage": 10
+      },
+      "allow": {
+        "on": [
+          "usr_staff_checkout_1",
+          "usr_staff_checkout_2"
+        ]
+      }
+    }
+  }
+}

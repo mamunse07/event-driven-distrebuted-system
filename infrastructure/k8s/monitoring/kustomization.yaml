@@ -1,0 +1,9 @@
+# Part 32.6 — lab monitoring: kubectl kustomize infrastructure/k8s/monitoring | kubectl apply -f -
+# Rules: a ConfigMap `prometheus-rules` from infrastructure/observability/*.yml (created by the lab, because
+# Kustomize may not read files outside this directory).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [workloads.yaml, rbac.yaml]
+configMapGenerator:
+  - { name: prometheus-config, namespace: monitoring, files: [prometheus.yml] }
+  - { name: alertmanager-config, namespace: monitoring, files: [alertmanager.yml] }

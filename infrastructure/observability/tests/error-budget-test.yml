@@ -1,0 +1,20 @@
+# Part 30.2 — the error-budget recording rule over a full 28-day window (hourly samples, hourly evaluation).
+rule_files:
+  - ../slo-rules.yml
+evaluation_interval: 1h
+
+tests:
+  # E. ERROR BUDGET over 28 days: 27 days at 0.2 % slow, then 1 day at 3 % slow
+  #    consumed = (0.002 × 27 + 0.03 × 1) / (0.01 × 28) = 0.30  →  remaining 0.70
+  - interval: 1h
+    input_series:
+      - series: 'gateway_request_duration_seconds_count{route="orders.checkout",status_class="2xx"}'
+        values: '0+6000x672'
+      - series: 'gateway_request_duration_seconds_bucket{route="orders.checkout",status_class="2xx",le="1"}'
+        values: '0+5988x648 3886044+5820x23'
+    promql_expr_test:
+      - expr: round(slo:error_budget_remaining:ratio{slo="checkout-latency"}, 0.01)
+        eval_time: 672h
+        exp_samples:
+          - labels: '{slo="checkout-latency"}'
+            value: 0.7

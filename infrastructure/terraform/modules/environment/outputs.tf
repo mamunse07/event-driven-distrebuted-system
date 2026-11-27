@@ -1,0 +1,12 @@
+output "cluster_name" { value = module.eks.cluster_name }
+output "cluster_endpoint" { value = module.eks.cluster_endpoint }
+output "vpc_id" { value = module.network.vpc_id }
+output "public_tier_cidr" { value = module.network.public_tier_cidr }
+output "data_tier_cidr" { value = module.network.data_tier_cidr }
+output "internal_zone" { value = module.dns.zone_name }
+output "internal_names" { value = module.dns.names }
+output "kafka_brokers" { value = module.dns.kafka_brokers }
+output "service_secret_names" { value = module.secrets.secret_names }
+output "addon_role_arns" { value = module.identities.role_arns }
+output "postgres_master_secret_arns" { value = module.data_stores.postgres_master_secret_arns }
+output "data_store_ports" { value = module.data_stores.ports }

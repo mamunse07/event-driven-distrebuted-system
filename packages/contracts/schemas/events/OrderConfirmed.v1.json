@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/OrderConfirmed.v1.json",
+  "title": "OrderConfirmed.v1",
+  "type": "object",
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "totalAmount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  },
+  "required": [
+    "orderId",
+    "customerId",
+    "paymentId",
+    "totalAmount",
+    "currency"
+  ],
+  "additionalProperties": true
+}

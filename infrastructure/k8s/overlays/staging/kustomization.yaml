@@ -1,0 +1,52 @@
+# Part 35 — staging overlay: production's overlay with staging's NAMES, CIDRs and sizes — so staging runs the
+# same manifests (probes, policies, Ingress, ExternalSecrets) that production will run, only smaller.
+#   - VPC 10.1.0.0/16 (Part 34: public 10.1.0.0/20, data 10.1.32.0/20), zone staging.shopflow.internal
+#   - secrets shopflow/staging/<service>; MSK brokers kafka-1..3.staging.shopflow.internal:9094
+#   - images: set by the pipeline to the release's DIGESTS (tools/promote.js); the same digests then go to
+#     production — one build, promoted, never rebuilt (Part 35.3–35.4)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../production
+images:   # names as production's overlay leaves them (its images transformer ran first)
+  - { name: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/api-gateway, newTag: "0.38.0" }
+  - { name: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/order-service, newTag: "0.38.0" }
+  - { name: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/inventory-service, newTag: "0.38.0" }
+  - { name: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/shopflow/payment-service, newTag: "0.38.0" }
+replicas:
+  - { name: api-gateway, count: 2 }
+  - { name: order-service-api, count: 2 }
+patches:
+  # data stores: the staging zone
+  - target: { kind: Service, name: postgres }
+    patch: '[{ "op": "replace", "path": "/spec/externalName", "value": "postgres.staging.shopflow.internal" }]'
+  - target: { kind: Service, name: rabbitmq }
+    patch: '[{ "op": "replace", "path": "/spec/externalName", "value": "rabbitmq.staging.shopflow.internal" }]'
+  - target: { kind: Service, name: kafka }
+    patch: '[{ "op": "replace", "path": "/spec/externalName", "value": "kafka.staging.shopflow.internal" }]'
+  - target: { kind: Service, name: redis }
+    patch: '[{ "op": "replace", "path": "/spec/externalName", "value": "redis.staging.shopflow.internal" }]'
+  - target: { kind: ConfigMap, name: shopflow-common }
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_BROKERS
+        value: kafka-1.staging.shopflow.internal:9094,kafka-2.staging.shopflow.internal:9094,kafka-3.staging.shopflow.internal:9094
+  # network: the staging VPC's tiers
+  - target: { kind: NetworkPolicy, name: allow-data-stores }
+    patch: '[{ "op": "replace", "path": "/spec/egress/0/to/0/ipBlock/cidr", "value": "10.1.32.0/20" }]'
+  - target: { kind: NetworkPolicy, name: api-gateway-ingress }
+    patch: '[{ "op": "replace", "path": "/spec/ingress/0/from/0/ipBlock/cidr", "value": "10.1.0.0/20" }]'
+  # secrets: staging's paths in Secrets Manager
+  - target: { kind: ExternalSecret, name: order-service }
+    patch: '[{ "op": "replace", "path": "/spec/dataFrom/0/extract/key", "value": "shopflow/staging/order-service" }]'
+  - target: { kind: ExternalSecret, name: inventory-service }
+    patch: '[{ "op": "replace", "path": "/spec/dataFrom/0/extract/key", "value": "shopflow/staging/inventory-service" }]'
+  - target: { kind: ExternalSecret, name: payment-service }
+    patch: '[{ "op": "replace", "path": "/spec/dataFrom/0/extract/key", "value": "shopflow/staging/payment-service" }]'
+  - target: { kind: HorizontalPodAutoscaler }
+    patch: '[{ "op": "replace", "path": "/spec/minReplicas", "value": 2 }]'
+configMapGenerator:   # Part 35.6: this environment's flag values (100 % for checkout.require-expected-total)
+  - name: feature-flags
+    behavior: replace
+    files: [flags/feature-flags.json]
+    options: { disableNameSuffixHash: true }

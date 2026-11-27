@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.shopflow.example/ProductPublished.v1.json",
+  "title": "ProductPublished.v1",
+  "type": "object",
+  "properties": {
+    "productId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "publishedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "productId",
+    "publishedAt",
+    "version"
+  ],
+  "additionalProperties": true
+}

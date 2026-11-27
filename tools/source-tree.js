@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+/**
+ * Appendix B — the source tree, generated: docs/reference/tree.yaml (descriptions, sources of truth) + the tree.
+ *
+ *   node tools/source-tree.js           write docs/reference/source-tree.md; exit 1 on errors
+ *   node tools/source-tree.js --check   exit 1 if the file is stale or tree.yaml is incomplete (CI)
+ *
+ * Errors: a directory (depth ≤ 2) without a description; a description of a path that does not exist; a source of
+ * truth, a tool that uses it, or a generated file that does not exist; a tool listed as using a source whose code
+ * never mentions it (the claim is checked, not trusted).
+ * The files: `git ls-files` when the repository is a git checkout, else a walk that skips what .gitignore-like
+ * directories hold (node_modules, .terraform, secrets, …).
+ */
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { join, basename } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const OUT = 'docs/reference/source-tree.md';
+const SKIP = new Set(['node_modules', '.git', '.terraform', 'coverage', 'secrets', 'mmd']);
+
+export function listFiles(root = ROOT) {
+  if (existsSync(join(root, '.git'))) {
+    try { return execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean); } catch { /* fall through */ }
+  }
+  const out = [];
+  const walk = (rel) => {
+    for (const f of readdirSync(join(root, rel || '.'))) {
+      if (SKIP.has(f) || f === '.env') continue;
+      const p = rel ? `${rel}/${f}` : f;
+      if (statSync(join(root, p)).isDirectory()) walk(p); else out.push(p);
+    }
+  };
+  walk('');
+  return out.sort();
+}
+
+const matches = (pattern, path) => {
+  const a = pattern.split('/'); const b = path.split('/');
+  const seg = (pat, x) => new RegExp(`^${pat.split('*').map((q) => q.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`).test(x);
+  return a.length === b.length && a.every((p, i) => seg(p, b[i]));
+};
+
+export function buildTree({ root = ROOT, files = listFiles(root) } = {}) {
+  const spec = YAML.parse(readFileSync(join(root, 'docs/reference/tree.yaml'), 'utf8'));
+  const errors = [];
+  const dirs = new Map();                      // dir (depth ≤ 2) → file count
+  const partRefs = new Map();                  // dir → Map(part → mentions)
+  for (const f of files) {
+    const segs = f.split('/');
+    for (let d = 1; d <= Math.min(2, segs.length - 1); d += 1) {
+      const dir = segs.slice(0, d).join('/');
+      dirs.set(dir, (dirs.get(dir) ?? 0) + 1);
+    }
+    if (segs.length > 1 && /\.(js|ts|sql|ya?ml|md|tf|hcl|sh|json)$/.test(f)) {
+      const dir = segs.slice(0, Math.min(2, segs.length - 1)).join('/');
+      let text = '';
+      try { text = readFileSync(join(root, f), 'utf8'); } catch { continue; }
+      const m = partRefs.get(dir) ?? new Map();
+      for (const [, n] of text.matchAll(/\bPart (\d{1,2})\b/g)) m.set(Number(n), (m.get(Number(n)) ?? 0) + 1);
+      partRefs.set(dir, m);
+    }
+  }
+  const describe = spec.describe ?? {};
+  const descFor = (dir) => describe[dir] ?? Object.entries(describe).find(([k]) => k.includes('*') && matches(k, dir))?.[1];
+  for (const dir of dirs.keys()) if (!descFor(dir)) errors.push(`${dir}/: no description in docs/reference/tree.yaml`);
+  for (const k of Object.keys(describe)) {
+    if (k.includes('*')) { if (![...dirs.keys()].some((d) => matches(k, d))) errors.push(`tree.yaml: "${k}" matches no directory`); }
+    else if (!dirs.has(k)) errors.push(`tree.yaml: "${k}" does not exist`);
+  }
+  for (const s of spec.sources_of_truth ?? []) {
+    if (!existsSync(join(root, s.file))) { errors.push(`source of truth ${s.file} does not exist`); continue; }
+    for (const t of s.used_by ?? []) {
+      if (!existsSync(join(root, t))) { errors.push(`${s.file}: user ${t} does not exist`); continue; }
+      const name = basename(s.file).replace(/\.(ya?ml|json|js|sh)$/, '');
+      const code = readFileSync(join(root, t), 'utf8');
+      const parent = s.file.split('/').slice(0, -1).join('/');                  // a tool may scan the directory
+      if (!code.includes(name) && !code.includes(s.file) && !(parent && code.includes(`${parent}/*`))) errors.push(`${s.file}: ${t} is listed as a user but never mentions "${name}"`);
+    }
+  }
+  for (const g of spec.generated ?? []) {
+    for (const p of [g.file, g.by]) if (!existsSync(join(root, p))) errors.push(`generated: ${p} does not exist`);
+  }
+
+  const top = (dir) => {
+    if (/^labs\/part-(\d+)$/.test(dir)) return `Part ${Number(dir.slice(10))}`;
+    const m = partRefs.get(dir);
+    if (!m || !m.size) return '—';
+    return [...m].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 3).map(([p]) => p).sort((a, b) => a - b).join(', ');
+  };
+
+  const out = ['# ShopFlow — source tree (generated)', '',
+    '> Generated by `node tools/source-tree.js` from the repository and `docs/reference/tree.yaml`; CI fails when it is',
+    '> stale or a directory is undocumented. "Parts referenced most": the three Parts the directory\'s files mention most',
+    '> often in comments — what shaped it, not a record of when it was created (git history starts at Part 34).', ''];
+  out.push('## Directories', '', '```text');
+  const roots = [...dirs.keys()].filter((d) => !d.includes('/')).sort();
+  const rootFiles = files.filter((f) => !f.includes('/'));
+  out.push(`shopflow/                                   ${files.length} files`);
+  for (const f of rootFiles) out.push(`├── ${f}`);
+  for (const r of roots) {
+    out.push(`├── ${`${r}/`.padEnd(40)}${String(dirs.get(r)).padStart(4)}  ${descFor(r)}`);
+    const kids = [...dirs.keys()].filter((d) => d.startsWith(`${r}/`)).sort();
+    const labs = kids.filter((k) => /^labs\/part-/.test(k));
+    for (const k of kids.filter((x) => !labs.includes(x))) out.push(`│   ├── ${`${k.slice(r.length + 1)}/`.padEnd(36)}${String(dirs.get(k)).padStart(4)}  ${descFor(k)}`);
+    if (labs.length) out.push(`│   ├── ${`part-NN/ (${labs.length} Parts)`.padEnd(36)}${String(labs.reduce((n, k) => n + dirs.get(k), 0)).padStart(4)}  ${describe['labs/part-*']}`);
+  }
+  out.push('```', '');
+
+  out.push('## Parts referenced most, per directory', '', '| directory | files | Parts referenced most |', '|---|---|---|');
+  for (const d of [...dirs.keys()].filter((x) => x.includes('/') && !/^labs\/part-/.test(x)).sort()) out.push(`| \`${d}/\` | ${dirs.get(d)} | ${top(d)} |`);
+  out.push('', '## Labs per Part', '', '| Part | files |', '|---|---|');
+  for (const d of [...dirs.keys()].filter((x) => /^labs\/part-/.test(x)).sort()) {
+    out.push(`| ${Number(d.slice(10))} | ${files.filter((f) => f.startsWith(`${d}/`)).map((f) => `\`${f.slice(d.length + 1)}\``).join(', ')} |`);
+  }
+
+  out.push('', '## One service, all layers: order-service', '', '```text');
+  const svc = 'services/order-service/';
+  const sdirs = new Map();
+  for (const f of files.filter((x) => x.startsWith(svc))) {
+    const rel = f.slice(svc.length); const segs = rel.split('/');
+    const key = segs.length === 1 ? '.' : segs.slice(0, Math.min(3, segs.length - 1)).join('/');
+    const list = sdirs.get(key) ?? []; list.push(segs.slice(Math.min(3, segs.length - 1)).join('/')); sdirs.set(key, list);
+  }
+  for (const [k, v] of [...sdirs].sort()) out.push(`${(k === '.' ? 'order-service/' : `  ${k}/`).padEnd(34)}${v.length > 6 ? `${v.length} files (${v.slice(0, 3).join(', ')}, …)` : v.join(', ')}`);
+  out.push('```');
+
+  out.push('', '## Sources of truth', '', '| file | what | used by (checked: the code mentions it) |', '|---|---|---|');
+  for (const s of spec.sources_of_truth ?? []) out.push(`| \`${s.file}\` | ${s.what} | ${(s.used_by ?? []).map((t) => `\`${t}\``).join(', ')} |`);
+  out.push('', '## Generated — never edit by hand', '', '| file | from | by |', '|---|---|---|');
+  for (const g of spec.generated ?? []) out.push(`| \`${g.file}\` | ${g.from.includes('/') ? `\`${g.from}\`` : g.from} | \`${g.by}\` |`);
+  return { text: `${out.join('\n')}\n`, errors, dirs: dirs.size, files: files.length };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { values } = parseArgs({ options: { check: { type: 'boolean', default: false } } });
+  const r = buildTree();
+  for (const e of r.errors) console.error(`✗ ${e}`);
+  if (values.check) {
+    const fresh = existsSync(join(ROOT, OUT)) && readFileSync(join(ROOT, OUT), 'utf8') === r.text;
+    if (!fresh) console.error(`✗ ${OUT} is stale — run node tools/source-tree.js`);
+    if (r.errors.length || !fresh) process.exit(1);
+    console.log(`✔ ${OUT} is fresh; ${r.dirs} directories described, ${r.files} files`);
+  } else {
+    writeFileSync(join(ROOT, OUT), r.text);
+    console.log(`wrote ${OUT}: ${r.dirs} directories, ${r.files} files`);
+    if (r.errors.length) process.exit(1);
+  }
+}
