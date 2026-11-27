@@ -28,6 +28,7 @@ jobs:
       max-parallel: 1
       matrix:
         environment: [staging, production]
+    if: vars.TOFU_PLAN_ROLE_ARN != ''            # no AWS account connected → skip (apply-* need plan, so they skip too)
     runs-on: ubuntu-24.04
     environment: ${{ matrix.environment }}-plan    # read-only role: may plan, may read state, may not change AWS
     concurrency: tofu-${{ matrix.environment }}

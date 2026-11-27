@@ -201,7 +201,9 @@ jobs:
 
   images:
     needs: [changes, checks, test]
-    if: needs.changes.outputs.build_nothing != 'true'
+    # runs only where an AWS account is connected (repository variable AWS_CI_ROLE_ARN); a copy of the repository
+    # without one still runs every check and test, and skips this job instead of failing it
+    if: needs.changes.outputs.build_nothing != 'true' && vars.AWS_CI_ROLE_ARN != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: read
